@@ -403,6 +403,94 @@ class TestTwoWayFeedback(unittest.TestCase):
         self.assertEqual(ec.checkpoint_blockade_factor(0, 1), 0.75)
         self.assertEqual(EdgeContext().checkpoint_blockade_factor(0, 1), 0.0)
 
+    def test_phase32_return_leg_unthresh_and_immunosupp_brake(self) -> None:
+        # Extend toy system with TGFB1 (tumor) and TGFBR1/TGFBR2 (T-cell)
+        base = _make_twoway_priors(syn_scale=2.0, syn_fast_scale=3.0, chk_scale=1.5, adh_scale=0.25)
+        genes = base.genes + ("TGFB1", "TGFBR1", "TGFBR2")
+        resp = np.zeros((len(genes), len(base.cytokines)), dtype=np.float64)
+        resp[: len(base.genes), :] = base.response_matrix
+        # Make CD274 (15) sub-threshold (0.20 < 0.25) so return_leg_mode="unthresh_return_ligands" is required
+        resp[15, 0] = 0.20
+        priors = replace(
+            base,
+            genes=genes,
+            response_matrix=resp,
+            immunosupp_rec_gene_idx=np.array([21, 22], dtype=np.int64),
+            immunosupp_lig_gene_idx=np.array([20], dtype=np.int64),
+            immunosupp_scale=1.2,
+            immunosupp_km=0.5,
+            immunosupp_floor=0.25,
+        )
+        t_vec = np.zeros(len(genes), dtype=np.float64)
+        t_vec[: len(base.genes)] = _tcell(pdcd1=1.5)
+        t_vec[21] = 2.5  # TGFBR1
+        t_vec[22] = 2.5  # TGFBR2
+
+        tum_lo = np.zeros(len(genes), dtype=np.float64)
+        tum_lo[: len(base.genes)] = _tumor(cd274=0.2, icam1=1.0)
+        tum_lo[20] = 0.0  # low TGFB1
+
+        tum_hi = tum_lo.copy()
+        tum_hi[20] = 3.0  # high TGFB1
+
+        adj_2w = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
+        adj_1w_t = np.array([[0.0, 1.0], [0.0, 0.0]], dtype=np.float64)
+        ctx = EdgeContext(contact=np.ones((2, 2)), soluble=np.ones((2, 2)), cognate=np.ones((2, 2)))
+
+        cfg_rl = _make_cfg(
+            return_leg_mode="unthresh_return_ligands",
+            max_step_rho=0.85,
+            manifold_saturation_mode="smooth",
+        )
+        op_rl = PairwiseCytoSigOperator(priors, cfg_rl)
+
+        # 1. High-TGFB1 tumor strictly attenuates T-cell IFNG & NR4A1 vs low-TGFB1 tumor
+        y_lo = op_rl.rollout(np.stack([t_vec, tum_lo]), adj_2w, n_steps=8, dt=2.0, edge_context=ctx)
+        y_hi = op_rl.rollout(np.stack([t_vec, tum_hi]), adj_2w, n_steps=8, dt=2.0, edge_context=ctx)
+        self.assertLess(y_hi[0, 9], y_lo[0, 9])   # IFNG attenuated
+        self.assertLess(y_hi[0, 18], y_lo[0, 18]) # NR4A1 attenuated
+
+        # 2. Sub-threshold IFNG -> CD274 is induced under return_leg_mode="unthresh_return_ligands"
+        #    and feeds back onto PDCD1+ T cell, creating genuine two_way != one_way on T cell
+        y_1w = op_rl.rollout(np.stack([t_vec, tum_lo]), adj_1w_t, n_steps=8, dt=2.0, edge_context=ctx)
+        self.assertGreater(y_lo[1, 15], tum_lo[15])  # CD274 induced on tumor
+        self.assertNotAlmostEqual(float(y_lo[0, 9]), float(y_1w[0, 9]), places=4)
+
+        # 3. Exact _eval_pairwise_subset parity & strict contractivity across all steps
+        sub_idx = op_rl._coupled_subspace_indices()
+        self.assertIn(20, sub_idx.tolist())
+        self.assertIn(21, sub_idx.tolist())
+        self.assertIn(15, sub_idx.tolist())
+        full_m, full_l = op_rl._pairwise_message_and_activity(tum_lo, t_vec, contact=1.0, soluble=1.0, cognate=1.0)
+        sub_m, sub_l = op_rl._eval_pairwise_subset(tum_lo, t_vec, sub_idx, contact=1.0, soluble=1.0, cognate=1.0)
+        np.testing.assert_allclose(sub_m, full_m[sub_idx], atol=1e-13)
+        self.assertAlmostEqual(sub_l, full_l, places=13)
+
+        stb = op_rl.check_rollout_stability(
+            np.stack([t_vec, tum_hi]), adj_2w, n_steps=16, dt=4.0, edge_context=ctx, record_trajectory=True
+        )
+        self.assertTrue(stb["contractive"])
+        self.assertLessEqual(stb["max_rho_off"], 0.85 + 1e-6)
+
+        # 4. Exact 0.0 non-T-cell leak (two tumor/stromal populations with no CD3)
+        non_t = np.stack([tum_lo, tum_hi])
+        op_off = PairwiseCytoSigOperator(priors, _make_cfg(synapse_activation_mode="none", return_leg_mode="unthresh_return_ligands"))
+        np.testing.assert_array_equal(
+            op_rl.rollout(non_t, adj_2w, n_steps=4, dt=1.0, edge_context=ctx),
+            op_off.rollout(non_t, adj_2w, n_steps=4, dt=1.0, edge_context=ctx),
+        )
+
+        # 5. Bundle round-trip preserves immunosupp fields
+        with tempfile.TemporaryDirectory() as td:
+            bpath = Path(td) / "p32_bundle.npz"
+            priors.to_bundle(bpath)
+            loaded = CytoSigPriors.from_bundle(priors.genes, bpath)
+            self.assertAlmostEqual(loaded.immunosupp_scale, 1.2)
+            self.assertAlmostEqual(loaded.immunosupp_km, 0.5)
+            self.assertAlmostEqual(loaded.immunosupp_floor, 0.25)
+            np.testing.assert_array_equal(loaded.immunosupp_rec_gene_idx, priors.immunosupp_rec_gene_idx)
+            np.testing.assert_array_equal(loaded.immunosupp_lig_gene_idx, priors.immunosupp_lig_gene_idx)
+
 
 if __name__ == "__main__":
     unittest.main()

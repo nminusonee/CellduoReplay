@@ -50,11 +50,11 @@ Every phase in `ROADMAP2.md` is explicitly designed to eliminate one of these th
 | Classification | Accessions (Permanently Burned / Non-Prospective) | Allowed Use in Phase 31+ |
 | :--- | :--- | :--- |
 | **`EXTERNAL_PRIOR`** | `GSE160311` (FACS human `CAR/TCR/STAR-T` 0–72h), `GSE129486`, `GSE318807`, `GSE147405`, `GSE314128`, `GSE186650`, Zenodo `23896882` / `7074291` | External direction / prior extraction only |
-| **`CALIBRATION_OPENED`** | `GSE284664` (MACS-sorted human `N=4` donors `CAR/TCR/RESET/DARIC/UTD` 18h), `GSE223987` *(invalidated)*, `GSE228094`, `GSE201871` *(anti-PD-1 Jurkat+Raji; fail-closed)* | External scalar / hyperparameter calibration only |
+| **`CALIBRATION_OPENED`** | `GSE284664` (MACS-sorted human `N=4` donors `CAR/TCR/RESET/DARIC/UTD` 18h), `GSE223987` *(invalidated)*, `GSE228094`, `GSE201871` *(anti-PD-1 Jurkat+Raji; fail-closed)*, **`GSE292705`** *(Phase 32: primary human CD8+ TILs, 5 GBM pts, ex vivo ctrl/aPD1/galunisertib/combi)* | External scalar / hyperparameter calibration only |
 | **`DEV_OPENED` (Immune–Target)** | `GSE264477`, `GSE185214`, `GSE255888`, `GSE205864`, `GSE272885`, `GSE255002`, `GSE137824`, `GSE215803`, `GSE154040`, **`GSE215086`** *(T-cell-only baseline)*, **`GSE214992`** *(16 NSCLC lines ↔ CD8+ T cells, 0h→16h)* | Dev-grade sanity checks, diagnostics & ablations ONLY — **NEVER prospective** |
 | **`DEV_OPENED` (Non-Immune / Neg-Ctrl)** | `GSE168405`, `GSE359667`, `GSE264276`, `GSE135382`, `GSE200084`, `GSE307755`, `GSE205864:DRG+B16` | Zero-leak negative controls (`< 1e-12`) ONLY |
 | **`EXCLUDED` (Missing Baselines)** | `GSE234707` *(RNA pull-down, no monoculture)*, `GSE284083` *(bulk co-culture, no monoculture)* | Excluded — cannot support leak-free Stage-A freeze |
-| **`CANDIDATE_UNTOUCHED` (Phase 31+ Pool)** | *(To be populated via pre-registration in Phases 32–34: primary human CD8+ anti-PD-1 calibration study + untouched multi-timepoint two-sided holdouts)* | Prospective Stage-A $\to$ Stage-B validation ONLY after pre-registration |
+| **`CANDIDATE_UNTOUCHED` (Phase 31+ Pool)** | **`GSE254282`** *(Pre-registered Phase 32.4: 4 primary human AML × 2 T-cell donors, Day 0 -> 24h two-sided scRNA-seq; Stage-A Day-0-only freeze pending)*; **`GSE324375`** *(Pre-registered Phase 34: mouse B16.F10 + OT-I 0h/12h/48h two-sided scRNA-seq)* | Prospective Stage-A $\to$ Stage-B validation ONLY after pre-registration |
 
 ---
 

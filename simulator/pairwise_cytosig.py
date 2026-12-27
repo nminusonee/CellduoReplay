@@ -116,6 +116,12 @@ class CytoSigPriors:
     synapse_adh_gene_idx: np.ndarray | None = None
     synapse_adh_scale: float = 0.0
     synapse_adh_floor: float = 0.25
+    # Phase 32: Soluble immunosuppressive return-leg brake (e.g. TGFBR1/2 receiver <-> TGFB1/2 sender)
+    immunosupp_rec_gene_idx: np.ndarray | None = None
+    immunosupp_lig_gene_idx: np.ndarray | None = None
+    immunosupp_scale: float = 0.0
+    immunosupp_km: float = 0.5
+    immunosupp_floor: float = 0.25
 
     @staticmethod
     def _load_lr_edges(
@@ -785,6 +791,39 @@ class CytoSigPriors:
                         raise ValueError(f"Invalid synapse_adh_floor={adh_fl} in {npz_path}")
                 raw_adhesion = {"genes": ag, "scale": adh_sc, "floor": adh_fl}
 
+            raw_immunosupp: dict[str, Any] | None = None
+            sup_keys = ("immunosupp_rec_genes", "immunosupp_lig_genes")
+            has_sup = [k in data for k in sup_keys]
+            if any(has_sup) and not all(has_sup):
+                raise ValueError(
+                    f"Partial immunosupp metadata in {npz_path}: both immunosupp_rec_genes and immunosupp_lig_genes required"
+                )
+            if all(has_sup):
+                srg = [str(g).strip().upper() for g in data["immunosupp_rec_genes"]]
+                slg = [str(g).strip().upper() for g in data["immunosupp_lig_genes"]]
+                sup_sc = 0.0
+                if "immunosupp_scale" in data:
+                    sup_sc = _scalar_float(data["immunosupp_scale"], "immunosupp_scale", npz_path)
+                    if not math.isfinite(sup_sc) or sup_sc < 0.0:
+                        raise ValueError(f"Invalid immunosupp_scale={sup_sc} in {npz_path}")
+                sup_km = 0.5
+                if "immunosupp_km" in data:
+                    sup_km = _scalar_float(data["immunosupp_km"], "immunosupp_km", npz_path)
+                    if not math.isfinite(sup_km) or sup_km <= 0.0:
+                        raise ValueError(f"Invalid immunosupp_km={sup_km} in {npz_path}")
+                sup_fl = 0.25
+                if "immunosupp_floor" in data:
+                    sup_fl = _scalar_float(data["immunosupp_floor"], "immunosupp_floor", npz_path)
+                    if not math.isfinite(sup_fl) or sup_fl < 0.0:
+                        raise ValueError(f"Invalid immunosupp_floor={sup_fl} in {npz_path}")
+                raw_immunosupp = {
+                    "rec_genes": srg,
+                    "lig_genes": slg,
+                    "scale": sup_sc,
+                    "km": sup_km,
+                    "floor": sup_fl,
+                }
+
         resp = np.zeros((len(gene_tuple), len(cytokines)), dtype=np.float64)
         conf = np.ones(len(gene_tuple), dtype=np.float64) if src_conf is not None else None
         for row_i, g_upper in enumerate(src_genes):
@@ -949,6 +988,20 @@ class CytoSigPriors:
             adh_scale = float(raw_adhesion["scale"])
             adh_floor_val = float(raw_adhesion["floor"])
 
+        sup_rec_idx: np.ndarray | None = None
+        sup_lig_idx: np.ndarray | None = None
+        sup_scale = 0.0
+        sup_km_val = 0.5
+        sup_floor_val = 0.25
+        if raw_immunosupp is not None:
+            sr_list = [upper_to_indices[g][0] for g in raw_immunosupp["rec_genes"] if g in upper_to_indices]
+            sl_list = [upper_to_indices[g][0] for g in raw_immunosupp["lig_genes"] if g in upper_to_indices]
+            sup_rec_idx = np.asarray(list(dict.fromkeys(sr_list)), dtype=np.int64)
+            sup_lig_idx = np.asarray(list(dict.fromkeys(sl_list)), dtype=np.int64)
+            sup_scale = float(raw_immunosupp["scale"])
+            sup_km_val = float(raw_immunosupp["km"])
+            sup_floor_val = float(raw_immunosupp["floor"])
+
         return cls(
             genes=gene_tuple,
             cytokines=cytokines,
@@ -991,6 +1044,11 @@ class CytoSigPriors:
             synapse_adh_gene_idx=adh_idx,
             synapse_adh_scale=adh_scale,
             synapse_adh_floor=adh_floor_val,
+            immunosupp_rec_gene_idx=sup_rec_idx,
+            immunosupp_lig_gene_idx=sup_lig_idx,
+            immunosupp_scale=sup_scale,
+            immunosupp_km=sup_km_val,
+            immunosupp_floor=sup_floor_val,
         )
 
     @classmethod
@@ -1127,6 +1185,14 @@ class CytoSigPriors:
             payload["synapse_adh_genes"] = np.asarray([str(self.genes[i]).upper() for i in adh_i.tolist()], dtype=str)
             payload["synapse_adh_scale"] = np.asarray(float(self.synapse_adh_scale), dtype=np.float64)
             payload["synapse_adh_floor"] = np.asarray(float(self.synapse_adh_floor), dtype=np.float64)
+        if self.immunosupp_rec_gene_idx is not None and self.immunosupp_lig_gene_idx is not None:
+            sr_i = np.asarray(self.immunosupp_rec_gene_idx, dtype=np.int64)
+            sl_i = np.asarray(self.immunosupp_lig_gene_idx, dtype=np.int64)
+            payload["immunosupp_rec_genes"] = np.asarray([str(self.genes[i]).upper() for i in sr_i.tolist()], dtype=str)
+            payload["immunosupp_lig_genes"] = np.asarray([str(self.genes[i]).upper() for i in sl_i.tolist()], dtype=str)
+            payload["immunosupp_scale"] = np.asarray(float(self.immunosupp_scale), dtype=np.float64)
+            payload["immunosupp_km"] = np.asarray(float(self.immunosupp_km), dtype=np.float64)
+            payload["immunosupp_floor"] = np.asarray(float(self.immunosupp_floor), dtype=np.float64)
         if extra:
             for k, v in extra.items():
                 payload[k] = v
@@ -1284,6 +1350,8 @@ class PairwiseCytoSigConfig:
     max_step_rho: float | None = None
     manifold_saturation_mode: str = "clip"  # "clip" (legacy) or "smooth" (C2 soft-knee upper saturation)
     manifold_knee_frac: float = 0.75
+    # Phase 32: Opt-in spectrally capped secondary-ligand return leg (default "none")
+    return_leg_mode: str = "none"  # "none" or "unthresh_return_ligands"
 
     def __post_init__(self) -> None:
         if self.edge_aggregation not in ("mean", "expressed_mean", "max"):
@@ -1352,6 +1420,8 @@ class PairwiseCytoSigConfig:
             raise ValueError(
                 f"manifold_knee_frac must be finite in [0, 1), got {self.manifold_knee_frac!r}"
             )
+        if self.return_leg_mode not in ("none", "unthresh_return_ligands"):
+            raise ValueError(f"Unknown return_leg_mode: {self.return_leg_mode!r}")
 
 
 class PairwiseCytoSigOperator:
@@ -1365,6 +1435,17 @@ class PairwiseCytoSigOperator:
         self._resp_is_zero = not bool(np.any(priors.response_matrix))
         self._canonical_ligand_idx = np.asarray(
             sorted({l_i for edges in priors.cytokine_lr_edges for l_i, _ in edges}),
+            dtype=np.int64,
+        )
+        # Phase 32: Curated bidirectional return-leg target genes (immune checkpoint, MHC-I,
+        # adhesion, IFN-induced chemokines, and soluble immunosuppressive ligands)
+        _return_leg_symbols = {
+            "CD274", "PDCD1LG2", "B2M", "HLA-A", "HLA-B", "HLA-C",
+            "H2-K1", "H2-D1", "TAPBP", "ICAM1", "CXCL9", "CXCL10", "CXCL11",
+            "TGFB1", "TGFB2",
+        }
+        self._return_leg_gene_idx = np.asarray(
+            [i for i, g in enumerate(priors.genes) if str(g).strip().upper() in _return_leg_symbols],
             dtype=np.int64,
         )
         # Precompute flattened L-R edge arrays for vectorized cytokine_activity
@@ -1736,6 +1817,7 @@ class PairwiseCytoSigOperator:
         cognate: float,
         dose: float,
         checkpoint_blockade: float = 0.0,
+        soluble: float = 1.0,
     ) -> float:
         """Compute dimensionless cognate synapse engagement gate (including adhesion & checkpoint brake)."""
         ctx_mult = float(contact) * (float(cognate) ** int(self.priors.synapse_cognate_power)) * float(dose)
@@ -1796,7 +1878,32 @@ class PairwiseCytoSigOperator:
                 g_chk = prod_chk / (km_sq + prod_chk)
                 chk_mult = 1.0 / (1.0 + (1.0 - blk) * chk_scale * g_chk)
 
-        return ctx_mult * g_eff * g_tgt * adh_mult * chk_mult
+        # Phase 32: Soluble immunosuppressive return-leg brake (e.g. TGFBR1/2 receiver <-> TGFB1/2 sender)
+        sup_mult = 1.0
+        sup_scale = float(self.priors.immunosupp_scale)
+        sup_rec = self.priors.immunosupp_rec_gene_idx
+        sup_lig = self.priors.immunosupp_lig_gene_idx
+        sol = float(soluble)
+        if (
+            sup_scale > 0.0
+            and sol > 0.0
+            and sup_rec is not None
+            and sup_rec.size > 0
+            and sup_lig is not None
+            and sup_lig.size > 0
+        ):
+            sup_floor = float(self.priors.immunosupp_floor)
+            s_rec_vals = np.maximum(np.maximum(receiver[sup_rec], 0.0) / s_rec - sup_floor, 0.0)
+            s_lig_vals = np.maximum(np.maximum(sender[sup_lig], 0.0) / s_snd - sup_floor, 0.0)
+            e_srec = float(np.mean(s_rec_vals))
+            e_slig = float(np.sum(s_lig_vals))
+            prod_sup = e_srec * e_slig
+            if prod_sup > 0.0:
+                skm_sq = float(self.priors.immunosupp_km) ** 2
+                g_sup = prod_sup / (skm_sq + prod_sup)
+                sup_mult = 1.0 / (1.0 + sol * sup_scale * g_sup)
+
+        return ctx_mult * g_eff * g_tgt * adh_mult * chk_mult * sup_mult
 
     def _pairwise_message_components(
         self,
@@ -1911,8 +2018,21 @@ class PairwiseCytoSigOperator:
                     omni_drive = omni_drive * conf[li]
                 drive = drive.copy()
                 drive[li] = 0.5 * cs_drive + 0.5 * omni_drive
+        # Phase 32: Opt-in unthresholded secondary-ligand return channel (IFNG -> PD-L1/MHC-I/ICAM1/CXCL9-11)
+        if (
+            self.config.return_leg_mode == "unthresh_return_ligands"
+            and active_load > 0.0
+            and self._return_leg_gene_idx.size > 0
+            and not self._resp_is_zero
+        ):
+            rl_i = self._return_leg_gene_idx
+            rl_drive = self.priors.response_matrix[rl_i] @ w_all
+            if self.priors.gene_confidence is not None:
+                rl_drive = rl_drive * self.priors.gene_confidence[rl_i]
+            drive = drive.copy()
+            drive[rl_i] = rl_drive
         # Phase 25/28: Cognate-synapse effector activation (intracellular + optional fast secreted channel,
-        # gated by contact * cognate^gamma * dose * g_eff * g_tgt * adh_mult * chk_mult).
+        # gated by contact * cognate^gamma * dose * g_eff * g_tgt * adh_mult * chk_mult * sup_mult).
         fast_drive: np.ndarray | None = np.zeros(len(self.priors.genes), dtype=np.float64) if split_fast else None
         kill_load = 0.0
         if self.config.synapse_activation_mode == "cognate_tcell_ligands":
@@ -1928,6 +2048,7 @@ class PairwiseCytoSigOperator:
                     cognate=cognate,
                     dose=dose,
                     checkpoint_blockade=checkpoint_blockade,
+                    soluble=soluble,
                 )
                 kill_load = eff_gate
                 if eff_gate > 0.0:
@@ -2095,6 +2216,22 @@ class PairwiseCytoSigOperator:
                     if pos is not None:
                         drive[pos] = dv
 
+        if (
+            self.config.return_leg_mode == "unthresh_return_ligands"
+            and active_load > 0.0
+            and self._return_leg_gene_idx.size > 0
+            and not self._resp_is_zero
+        ):
+            rl_i = self._return_leg_gene_idx
+            rl_drive = self.priors.response_matrix[rl_i] @ w_all
+            if self.priors.gene_confidence is not None:
+                rl_drive = rl_drive * self.priors.gene_confidence[rl_i]
+            drive = drive.copy()
+            for gi, dv in zip(rl_i.tolist(), rl_drive.tolist()):
+                pos = out_pos.get(gi)
+                if pos is not None:
+                    drive[pos] = dv
+
         if self.config.synapse_activation_mode == "cognate_tcell_ligands":
             s_scale = float(self.priors.synapse_scale)
             f_scale = float(self.priors.synapse_fast_scale)
@@ -2108,6 +2245,7 @@ class PairwiseCytoSigOperator:
                     cognate=cognate,
                     dose=dose,
                     checkpoint_blockade=checkpoint_blockade,
+                    soluble=soluble,
                 )
                 if eff_gate > 0.0:
                     if s_scale > 0.0:
@@ -2410,6 +2548,13 @@ class PairwiseCytoSigOperator:
                     sub.update(int(x) for x in self.priors.checkpoint_lig_gene_idx.tolist())
             if float(self.priors.synapse_adh_scale) > 0.0 and self.priors.synapse_adh_gene_idx is not None:
                 sub.update(int(x) for x in self.priors.synapse_adh_gene_idx.tolist())
+            if float(self.priors.immunosupp_scale) > 0.0:
+                if self.priors.immunosupp_rec_gene_idx is not None:
+                    sub.update(int(x) for x in self.priors.immunosupp_rec_gene_idx.tolist())
+                if self.priors.immunosupp_lig_gene_idx is not None:
+                    sub.update(int(x) for x in self.priors.immunosupp_lig_gene_idx.tolist())
+        if self.config.return_leg_mode != "none" and self._return_leg_gene_idx.size > 0:
+            sub.update(int(x) for x in self._return_leg_gene_idx.tolist())
         if self.priors.neural_weights is not None and float(self.priors.neural_scale) > 0.0:
             st_idx = self.priors.neural_weights.get("state_gene_idx")
             if st_idx is not None:
