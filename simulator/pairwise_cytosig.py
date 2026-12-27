@@ -3088,8 +3088,8 @@ class PairwiseCytoSigOperator:
                     basal_loads=basal_loads,
                     gain_scale=g_mid,
                 )
-                return self._apply_manifold_bounds(decay * states + (1.0 - decay) * eq_mid)
-            return self._apply_manifold_bounds(decay * states + (1.0 - decay) * eq0)
+                return np.clip(decay * states + (1.0 - decay) * eq_mid, 0.0, float(self.config.max_expression))
+            return np.clip(decay * states + (1.0 - decay) * eq0, 0.0, float(self.config.max_expression))
 
         g_cap = (
             self._compute_step_spectral_damping(states, adjacency, edge_context=edge_context)

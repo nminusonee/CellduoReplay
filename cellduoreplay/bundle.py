@@ -33,6 +33,7 @@ from simulator.pairwise_cytosig import (
 )
 
 BUNDLE_FORMAT_VERSION = "cellduoreplay_v1"
+BUNDLE_V2_FORMAT_VERSION = "cellduoreplay_v2"
 TCR_SUBUNIT_GENES: tuple[str, ...] = ("CD3D", "CD3E", "CD3G", "CD247")
 MHC_I_TARGET_GENES: dict[str, tuple[str, ...]] = {
     "human": ("B2M", "HLA-A", "HLA-B", "HLA-C", "TAPBP"),
@@ -40,13 +41,22 @@ MHC_I_TARGET_GENES: dict[str, tuple[str, ...]] = {
 }
 CHECKPOINT_REC_GENES: tuple[str, ...] = ("PDCD1",)
 CHECKPOINT_LIG_GENES: tuple[str, ...] = ("CD274", "PDCD1LG2")
+IMMUNOSUPP_REC_GENES: tuple[str, ...] = ("TGFBR1", "TGFBR2")
+IMMUNOSUPP_LIG_GENES: tuple[str, ...] = ("TGFB1", "TGFB2")
 ADHESION_TARGET_GENES: tuple[str, ...] = ("ICAM1",)
 DEFAULT_TCR_FLOOR: float = 0.25
 DEFAULT_TGT_FLOOR: float = 0.25
 DEFAULT_CHECKPOINT_KM: float = 0.5
 DEFAULT_CHECKPOINT_FLOOR: float = 0.25
+DEFAULT_IMMUNOSUPP_KM: float = 0.5
+DEFAULT_IMMUNOSUPP_FLOOR: float = 0.25
 DEFAULT_ADHESION_FLOOR: float = 0.25
 DEFAULT_AUTOCRINE_MODE: str = "delta_occ"
+DEFAULT_V2_CHECKPOINT_SCALE: float = 0.06
+DEFAULT_V2_IMMUNOSUPP_SCALE: float = 0.06
+DEFAULT_V2_REFRACTORY_STRENGTH: float = 1.0
+DEFAULT_V2_REFRACTORY_RATE: float = 0.15
+DEFAULT_V2_REFRACTORY_LOAD_KM: float = 1.0
 
 # Public OmniPath REST API endpoints for idempotent prior fetching
 OMNIPATH_URLS: dict[str, str] = {
@@ -380,5 +390,109 @@ def load_v1_operator(
     op_cb = PairwiseCytoSigOperator(
         replace(priors, response_matrix=np.zeros_like(priors.response_matrix)),
         replace(cfg, synapse_activation_mode="none", target_replenished=True),
+    )
+    return op_model, op_cb, priors
+
+
+def build_v2_bundle_from_v1(
+    v1_bundle_path: Path,
+    out_path: Path,
+    *,
+    checkpoint_scale: float = DEFAULT_V2_CHECKPOINT_SCALE,
+    immunosupp_scale: float = DEFAULT_V2_IMMUNOSUPP_SCALE,
+    immunosupp_km: float = DEFAULT_IMMUNOSUPP_KM,
+    immunosupp_floor: float = DEFAULT_IMMUNOSUPP_FLOOR,
+    refractory_strength: float = DEFAULT_V2_REFRACTORY_STRENGTH,
+    refractory_rate: float = DEFAULT_V2_REFRACTORY_RATE,
+    refractory_load_km: float = DEFAULT_V2_REFRACTORY_LOAD_KM,
+) -> dict[str, Any]:
+    """Upgrade a single-file v1 bundle into a self-contained `cellduoreplay_v2_{species}.npz` bundle."""
+    v1_path = Path(v1_bundle_path)
+    with np.load(v1_path, allow_pickle=False) as z:
+        base_genes = [str(g).strip().upper() for g in z["genes"]]
+        species = str(z["species"].item()) if "species" in z else "human"
+        progeny_extra = {
+            k: np.asarray(z[k])
+            for k in ("progeny_pathways", "progeny_genes", "progeny_weights")
+            if k in z
+        }
+
+    gene_set = set(base_genes)
+    extra_genes = [
+        g for g in (*IMMUNOSUPP_REC_GENES, *IMMUNOSUPP_LIG_GENES) if g not in gene_set
+    ]
+    all_genes = base_genes + sorted(set(extra_genes))
+    g2i = {g: i for i, g in enumerate(all_genes)}
+
+    priors = CytoSigPriors.from_bundle(all_genes, v1_path)
+    sup_rec_idx = np.array([g2i[g] for g in IMMUNOSUPP_REC_GENES if g in g2i], dtype=np.int64)
+    sup_lig_idx = np.array([g2i[g] for g in IMMUNOSUPP_LIG_GENES if g in g2i], dtype=np.int64)
+
+    priors_v2 = replace(
+        priors,
+        checkpoint_scale=float(checkpoint_scale),
+        immunosupp_rec_gene_idx=sup_rec_idx,
+        immunosupp_lig_gene_idx=sup_lig_idx,
+        immunosupp_scale=float(immunosupp_scale),
+        immunosupp_km=float(immunosupp_km),
+        immunosupp_floor=float(immunosupp_floor),
+        refractory_strength=float(refractory_strength),
+        refractory_rate=float(refractory_rate),
+        refractory_load_km=float(refractory_load_km),
+    )
+    extra = {
+        **progeny_extra,
+        "bundle_version": np.asarray(BUNDLE_V2_FORMAT_VERSION, dtype=str),
+        "species": np.asarray(species, dtype=str),
+    }
+    written = priors_v2.to_bundle(Path(out_path), extra=extra)
+    return {
+        "bundle": written.name,
+        "species": species,
+        "bundle_version": BUNDLE_V2_FORMAT_VERSION,
+        "sha256": sha256_file(written),
+        "n_genes": len(all_genes),
+        "checkpoint_scale": float(checkpoint_scale),
+        "immunosupp_scale": float(immunosupp_scale),
+        "refractory_strength": float(refractory_strength),
+        "refractory_rate": float(refractory_rate),
+        "refractory_load_km": float(refractory_load_km),
+    }
+
+
+def load_v2_operator(
+    genes: Sequence[str],
+    bundle_path: Path,
+    *,
+    enable_synapse: bool = True,
+    allow_partial_tcr_subunits: bool = False,
+    target_replenished: bool = True,
+    viability_kill_rate: float = 0.5,
+    max_step_rho: float | None = None,
+    manifold_saturation_mode: str = "smooth",
+    return_leg_mode: str = "unthresh_return_ligands",
+) -> tuple[PairwiseCytoSigOperator, PairwiseCytoSigOperator, CytoSigPriors]:
+    """Load matched (op_model, op_cb_only, priors) from a single-file v2 bundle."""
+    priors = CytoSigPriors.from_bundle(genes, bundle_path)
+    cfg = PairwiseCytoSigConfig(
+        edge_aggregation="expressed_mean",
+        dynamics_mode="equilibrium_etd",
+        integrator="etd2",
+        normalize_scale=True,
+        step_scale=float(priors.alpha_cal) if priors.alpha_cal is not None else 0.25,
+        competition_power=int(priors.competition_power) if priors.competition_power is not None else 1,
+        synapse_activation_mode="cognate_tcell_ligands" if enable_synapse else "none",
+        allow_partial_tcr_subunits=allow_partial_tcr_subunits,
+        autocrine_mode=str(priors.autocrine_mode) if priors.autocrine_mode else "delta_occ",
+        target_replenished=bool(target_replenished),
+        viability_kill_rate=float(viability_kill_rate),
+        max_step_rho=max_step_rho,
+        manifold_saturation_mode=str(manifold_saturation_mode),
+        return_leg_mode=str(return_leg_mode),
+    )
+    op_model = PairwiseCytoSigOperator(priors, cfg)
+    op_cb = PairwiseCytoSigOperator(
+        replace(priors, response_matrix=np.zeros_like(priors.response_matrix), refractory_strength=0.0),
+        replace(cfg, synapse_activation_mode="none", target_replenished=True, return_leg_mode="none", max_step_rho=None),
     )
     return op_model, op_cb, priors

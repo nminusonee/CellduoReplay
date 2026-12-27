@@ -491,6 +491,36 @@ class TestTwoWayFeedback(unittest.TestCase):
             np.testing.assert_array_equal(loaded.immunosupp_rec_gene_idx, priors.immunosupp_rec_gene_idx)
             np.testing.assert_array_equal(loaded.immunosupp_lig_gene_idx, priors.immunosupp_lig_gene_idx)
 
+    def test_smooth_manifold_high_expression_zero_leak_regression(self) -> None:
+        """High-expression (>15.0 soft-knee) non-T-cell genes must have exact 0.0 leak in smooth two-timescale ETD2."""
+        priors = _make_twoway_priors(syn_scale=2.0, syn_fast_scale=3.0, chk_scale=0.06, adh_scale=0.0)
+        cfg_sm = _make_cfg(
+            return_leg_mode="unthresh_return_ligands",
+            manifold_saturation_mode="smooth",
+            max_expression=20.0,
+            manifold_knee_frac=0.75,
+        )
+        op_sm = PairwiseCytoSigOperator(priors, cfg_sm)
+        op_cb = PairwiseCytoSigOperator(
+            replace(priors, response_matrix=np.zeros_like(priors.response_matrix)),
+            replace(cfg_sm, synapse_activation_mode="none", return_leg_mode="none"),
+        )
+        # Two non-T-cell tumors with a housekeeping gene (GAPDH, idx 19) above the 15.0 smooth knee
+        t1 = _tumor(b2m=4.0, ifngr1=3.0)
+        t2 = _tumor(b2m=4.0, ifngr1=3.0)
+        t1[19] = 18.5
+        t2[19] = 17.2
+        states = np.stack([t1, t2])
+        adj = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
+        ctx = EdgeContext(contact=np.ones((2, 2)), soluble=np.ones((2, 2)), cognate=np.ones((2, 2)))
+
+        end_sm = op_sm.rollout(states, adj, n_steps=8, dt=1.0, homeostatic_targets=states, relaxation_rate=2.0, edge_context=ctx)
+        end_cb = op_cb.rollout(states, adj, n_steps=8, dt=1.0, homeostatic_targets=states, relaxation_rate=2.0, edge_context=ctx)
+        end_cb_1 = op_cb.rollout(states, adj, n_steps=1, dt=1.0, homeostatic_targets=states, relaxation_rate=2.0, edge_context=ctx)
+        np.testing.assert_array_equal(end_sm - end_cb, np.zeros_like(states))
+        # Single-step and multi-step smooth ETD2 must agree (no non-idempotent per-step tanh shrinkage)
+        np.testing.assert_allclose(end_cb[:, 19], end_cb_1[:, 19], atol=1e-12)
+
 
 if __name__ == "__main__":
     unittest.main()

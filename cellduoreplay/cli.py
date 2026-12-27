@@ -25,6 +25,7 @@ import numpy as np
 
 from cellduoreplay.bundle import (
     ADHESION_TARGET_GENES,
+    BUNDLE_V2_FORMAT_VERSION,
     CHECKPOINT_LIG_GENES,
     CHECKPOINT_REC_GENES,
     DEFAULT_AUTOCRINE_MODE,
@@ -37,6 +38,7 @@ from cellduoreplay.bundle import (
     fetch_idempotent,
     load_progeny_from_bundle,
     load_v1_operator,
+    load_v2_operator,
     sha256_file,
 )
 from simulator.pairwise_cytosig import EdgeContext
@@ -444,13 +446,22 @@ def run_triage(
     x_eff = np.array([effector_profile[g] for g in common_genes], dtype=np.float64)
     x_tgt = np.array([target_profile[g] for g in common_genes], dtype=np.float64)
 
-    op_model, op_cb, priors = load_v1_operator(
-        common_genes,
-        bundle_path,
-        enable_synapse=enable_synapse,
-        allow_partial_tcr_subunits=allow_partial_tcr,
-        target_replenished=target_replenished,
-    )
+    if bundle_version == BUNDLE_V2_FORMAT_VERSION:
+        op_model, op_cb, priors = load_v2_operator(
+            common_genes,
+            bundle_path,
+            enable_synapse=enable_synapse,
+            allow_partial_tcr_subunits=allow_partial_tcr,
+            target_replenished=target_replenished,
+        )
+    else:
+        op_model, op_cb, priors = load_v1_operator(
+            common_genes,
+            bundle_path,
+            enable_synapse=enable_synapse,
+            allow_partial_tcr_subunits=allow_partial_tcr,
+            target_replenished=target_replenished,
+        )
     progeny = load_progeny_from_bundle(bundle_path)
     rate = float(hours / TAU_HOURS)
 

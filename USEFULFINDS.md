@@ -164,6 +164,15 @@
 - **Quadratic slow adaptation (`1 / (1 + refractory_strength * u_i^2)`):** Augmenting two-timescale ETD2 `(x_slow, z_fast)` with a bounded slow refractory state $du_i/dt = \gamma_u \gamma (d_i / (K_u + d_i) - u_i) \in [0, 1)$ calibrated via 3-donor LODO CV on `GSE196463` (`0d -> 7d/14d/21d`) unanimously selected **`refractory_rate = 0.15, refractory_strength = 1.0, refractory_load_km = 1.0`** (`heldout dMAE = -0.0441`, chronic `eff_MAE 1.1377 -> 1.0520`, `max_full_ratio = 0.9904 <= 1.02`, `24h` retention `98.9%`).
 - **Peak-and-decay without acute loss:** On dev-grade `GSE255002`, `p33_ref` slashed `168h` chronic effector MAE by **`-20.7%`** (`2.6754 -> 2.1228`, `IFNG +3.71 -> +2.71` vs flat `+3.98 -> +3.97`) while simultaneously improving `24h` acute effector MAE (`0.8545 -> 0.7981`) and preserving strict contractivity (`rho_off(u > 0) <= rho_off(u = 0)`).
 
+### 19. Phase 34 Chained Multi-Step Reveal (`GSE324375`), Smooth-Manifold Idempotency Fix & v2.0.0 Packaging
+- **Non-idempotent smooth saturation bug caught on `GSE324375`:** In `simulator/pairwise_cytosig.py` `rollout()`, applying `_apply_manifold_bounds()` to both `x_slow` and `x_slow + z_fast` when `use_two_ts=True` and `z_fast == 0` caused a `2.636e-3` contraction on high-expression (`> 15.0` soft-knee) housekeeping genes in `B16 <-> B16`. Using `np.clip(x_slow, 0.0, max_expr)` on the slow convex combination and only calling `_apply_manifold_bounds(x_slow + z_fast)` when `np.any(z_fast)` restored exact `0.000e+00` non-T-cell leak.
+- **Chained multi-step prospective reveal (`GSE324375`, mouse B16.F10 ↔ OT-I `0h -> 12h -> 48h`, `k = 1, 2, 4, 8, 16`):**
+  - Exact numerical convergence across `k = 1..16` with zero blowup (`k=8` and `k=16` agree to 5 decimals; `all_contractive=True`, `max_rho_off=0.1196`, `b16_leak=0.000e+00`).
+  - `TC full_mae_ratio = 0.9924` (`12h`) and `1.0033` (`48h`), both beating `v1`; `48h` B16 melanoma `2w P@20` lifted `0.800 (v1) -> 0.850 (v2_full)` (`perm = 0.750`); T-cell `||2w - 1w||_2` jumped `35x` over `v1` and grew `3.9x` from `12h` (`0.0678`) to `48h` (`0.2637`).
+  - **Honest caveats:** On `GSE324375` in-vivo B16 `48h`, `B16 full_mae_ratio = 1.0294` (matching `v1 1.0291`, slightly above `1.02` due to in-vivo TME drift); and on both `GSE254282` AML (`24h`) and `GSE324375` B16 (`48h`), `1w P@20` remained slightly above `2w P@20` because inhibitory checkpoint/TGF-β return-leg braking slightly reduces `T -> Tumor` drive.
+- **v2.0.0 Single-File Bundles:** `build_v2_bundle_from_v1()` + `load_v2_operator()` in `cellduoreplay/bundle.py` (with automatic v2 dispatch in `cellduoreplay/cli.py`) package calibrated Phase 31–33 parameters (`checkpoint_scale=0.06, immunosupp_scale=0.06, refractory_strength=1.0, refractory_rate=0.15, smooth` manifold, `unthresh_return_ligands`) into `cellduoreplay_v2_{human,mouse}.npz`.
+
+
 
 
 

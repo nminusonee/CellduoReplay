@@ -12,10 +12,13 @@ import numpy as np
 
 from cellduoreplay.bundle import (
     BUNDLE_FORMAT_VERSION,
+    BUNDLE_V2_FORMAT_VERSION,
     build_v1_bundle,
+    build_v2_bundle_from_v1,
     fetch_idempotent,
     load_progeny_from_bundle,
     load_v1_operator,
+    load_v2_operator,
     sha256_file,
 )
 from cellduoreplay.cli import load_expression_profile, main as cli_main, run_triage
@@ -456,6 +459,66 @@ class TestV1Packaging(unittest.TestCase):
             ifng_rep = {r["gene"]: r["delta"] for r in j_rep["effector"]["q1_genes"]["top_up"]}["IFNG"]
             ifng_clr = {r["gene"]: r["delta"] for r in j_clr["effector"]["q1_genes"]["top_up"]}.get("IFNG", 0.0)
             self.assertLess(ifng_clr, ifng_rep)
+
+    def test_v2_bundle_build_roundtrip_and_cli_triage(self) -> None:
+        """build_v2_bundle_from_v1 + load_v2_operator + CLI auto-dispatch work end-to-end."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = _write_synthetic_v1_sources(root)
+            v1_bundle = root / "cellduoreplay_v1_human.npz"
+            build_v1_bundle(
+                species="human",
+                p16_npz=src["p16_npz"],
+                omnipath_lr_tsv=src["lr_tsv"],
+                synapse_npz=src["syn_npz"],
+                progeny_tsv=src["progeny_tsv"],
+                out_path=v1_bundle,
+                c_syn=8.0,
+                gamma_syn=3,
+                autocrine_mode="delta_occ",
+            )
+            v2_bundle = root / "cellduoreplay_v2_human.npz"
+            meta = build_v2_bundle_from_v1(v1_bundle, v2_bundle)
+            self.assertEqual(meta["bundle_version"], BUNDLE_V2_FORMAT_VERSION)
+            self.assertAlmostEqual(meta["checkpoint_scale"], 0.06)
+            self.assertAlmostEqual(meta["immunosupp_scale"], 0.06)
+            self.assertAlmostEqual(meta["refractory_strength"], 1.0)
+            self.assertAlmostEqual(meta["refractory_rate"], 0.15)
+
+            genes = list(src["genes"]) + ["PDCD1", "CD274", "TGFB1", "TGFBR1", "TGFBR2"]
+            op_v2, op_cb, pri_v2 = load_v2_operator(genes, v2_bundle)
+            self.assertEqual(op_v2.config.return_leg_mode, "unthresh_return_ligands")
+            self.assertEqual(op_v2.config.manifold_saturation_mode, "smooth")
+            self.assertAlmostEqual(pri_v2.checkpoint_scale, 0.06)
+            self.assertAlmostEqual(pri_v2.immunosupp_scale, 0.06)
+            self.assertAlmostEqual(pri_v2.refractory_strength, 1.0)
+            self.assertAlmostEqual(pri_v2.refractory_rate, 0.15)
+            self.assertGreater(len(pri_v2.immunosupp_rec_gene_idx), 0)
+            self.assertGreater(len(pri_v2.immunosupp_lig_gene_idx), 0)
+            # PROGENy pathways preserved in v2 bundle
+            progeny = load_progeny_from_bundle(v2_bundle)
+            self.assertIn("JAK-STAT", progeny)
+
+            # run_triage auto-detects v2 bundle and produces contractive, zero-leak output
+            eff_prof = {
+                g: (3.0 if g in ("CD3D", "CD3E", "CD3G", "CD247", "IFNGR1", "TNFRSF1A", "PDCD1", "TGFBR1", "TGFBR2") else 0.1)
+                for g in genes
+            }
+            tgt_prof = {
+                g: (3.5 if g in ("B2M", "HLA-A", "HLA-B", "HLA-C", "TAPBP", "IFNGR1", "TNFRSF1A", "CD274", "TGFB1") else 0.1)
+                for g in genes
+            }
+            rep = run_triage(
+                bundle_path=v2_bundle,
+                effector_profile=eff_prof,
+                target_profile=tgt_prof,
+                hours=24.0,
+                steps=4,
+            )
+            self.assertEqual(rep["bundle"]["version"], BUNDLE_V2_FORMAT_VERSION)
+            self.assertTrue(rep["safety"]["stability"]["contractive"])
+            self.assertGreater(rep["effector"]["q1_genes"]["n_nonzero_up"], 0)
+            self.assertGreater(rep["target"]["q1_genes"]["n_nonzero_up"], 0)
 
 
 if __name__ == "__main__":
