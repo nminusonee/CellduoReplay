@@ -3215,9 +3215,9 @@ class PairwiseCytoSigOperator:
                     xs_mid = half_s * x_slow + (1.0 - half_s) * eq_s0
                     if use_two_ts and z_fast is not None and eq_f0 is not None:
                         zf_mid = half_f * z_fast + (1.0 - half_f) * eq_f0
-                        cur_mid = self._apply_manifold_bounds(xs_mid + zf_mid)
+                        cur_mid = self._apply_manifold_bounds(xs_mid + zf_mid) if np.any(zf_mid) else xs_mid
                     else:
-                        cur_mid = self._apply_manifold_bounds(xs_mid)
+                        cur_mid = xs_mid
                     v_mid = (
                         viability * np.exp(-0.5 * relaxation_rate * sub_dt * kill_rate * kf0)
                         if use_viability
@@ -3241,11 +3241,11 @@ class PairwiseCytoSigOperator:
                     )
                     ref_dampm = (1.0 / (1.0 + ref_str * (u_mid * u_mid)))[:, None] if use_refractory else 1.0
                     eq_sm = self._apply_manifold_bounds(att_base + (alpha_effm * ref_dampm) * agg_sm)
-                    x_slow = self._apply_manifold_bounds(decay_s * x_slow + (1.0 - decay_s) * eq_sm)
+                    x_slow = np.clip(decay_s * x_slow + (1.0 - decay_s) * eq_sm, 0.0, max_expr)
                     if use_two_ts and z_fast is not None and agg_fm is not None:
                         eq_fm = np.clip((alpha_effm * ref_dampm) * agg_fm, -max_expr, max_expr)
                         z_fast = decay_f * z_fast + (1.0 - decay_f) * eq_fm
-                        cur = self._apply_manifold_bounds(x_slow + z_fast)
+                        cur = self._apply_manifold_bounds(x_slow + z_fast) if np.any(z_fast) else x_slow
                     else:
                         cur = x_slow
                     if use_viability:
@@ -3254,10 +3254,10 @@ class PairwiseCytoSigOperator:
                         u_eqm = dloadm / (ref_km + dloadm)
                         u_ref = np.clip(decay_u * u_ref + (1.0 - decay_u) * u_eqm, 0.0, 1.0)
                 else:
-                    x_slow = self._apply_manifold_bounds(decay_s * x_slow + (1.0 - decay_s) * eq_s0)
+                    x_slow = np.clip(decay_s * x_slow + (1.0 - decay_s) * eq_s0, 0.0, max_expr)
                     if use_two_ts and z_fast is not None and eq_f0 is not None:
                         z_fast = decay_f * z_fast + (1.0 - decay_f) * eq_f0
-                        cur = self._apply_manifold_bounds(x_slow + z_fast)
+                        cur = self._apply_manifold_bounds(x_slow + z_fast) if np.any(z_fast) else x_slow
                     else:
                         cur = x_slow
                     if use_viability:
