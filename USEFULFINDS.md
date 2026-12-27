@@ -141,6 +141,17 @@
   - **`GSE215803` (Mouse `KPC3-OVA Epi/Mes` + `OT-I`, `0h -> 6h & 24h`, `53,817` MGI genes):** `p28_twoway` passed **`4/4`** (vs `p27` `3/4`) and won the secondary `6h` early-onset test (`Epi 6h P@20 = 0.517 [139.0x]` vs `p27 0.450`, `1w = 0.000`, `swap = 0.350`, `perm = 0.000`, `PROG = +0.556`; `Mes 6h/24h PROG = +0.688 / +0.678` vs `p27 +0.536 / +0.551`).
   - **`GSE154040` (Human `D10` & `SK-MEL-147` `sgCTR/sgSTUB1` + primary T cells, `0h -> 4h & 8h`, `26,700` HGNC genes):** `p28_twoway` passed **`4/4`** (`P@20 = 0.550–0.613 [73.4–81.8x]`, `Dir = 0.88–0.92`, `PROG = +0.516–+0.603`, `swap = 0.050–0.100`, `1w/perm = 0.000`) and uniquely unlocked the positive **`Q3b` (`sgSTUB1 - sgCTR 8h`)** sensitization contrast (`P@20 = 0.100 [13.4x]`, `Dir@20 = 0.725`, `PROG = +0.291`, `top3_hit = 0.833`, `EFF_sign = 1.0`), whereas `p27` predicted negative (`PROG = -0.439`). Note also a subtle mouse prior detail discovered before pre-registration: Phase 16 mouse `IFNG` `pathway_comp_genes` weights `JAK2 (1.0)` (not `JAK1`), so any future `Jak1-KO` counterfactual must check `pathway_comp_genes` coverage first.
 
+### 15. Phases 29–30 Prospective Modal Freeze–Reveal Limitations (`GSE215086`, `GSE214992`)
+- **Missing Partner Baselines Collapse Two-Way Tests to One-Way (`GSE215086`, Phase 29):**
+  - When only the T-cell `0h` baseline is available (no tumor RNA-seq baseline; neutral MHC-I probe used), `two_way` ties `one_way` exactly (`P@20 = 0.85 == 0.85`, `max_rho_off = 0.0`). Even though Q1 (`P@20 = 0.85`, `32.43x`, `dir_acc = 0.95`) and Q2 (`PROGENy rho = +0.4286`) pass, this only validates **one-way T-cell activation**, not bidirectional tumor↔T-cell crosstalk.
+  - **Dataset lesson (`GSE234706` / `GSE234708`):** Sorted post-co-culture arms alone (without `0h` or monoculture baselines in sister series `GSE234707`/`GSE284083`) cannot support a leak-free Stage-A freeze.
+- **Canonical Activation vs. Tumor-Line-Specific Residual (`GSE214992`, Phase 30 — 16 NSCLC lines ↔ CD8+ T cells, `0h -> 16h`):**
+  - **Against `0h` resting baselines**, both sides validate strongly (`tumor`: `P@20 = 0.8812 [16.78x]`, `dir_acc = 0.9781`, `spearman_nz = +0.3371` vs `perm_mean -0.0073`; `tcell`: `P@20 = 0.8281 [5.14x]`, `dir_acc = 0.9437`, `spearman_nz = +0.5961` vs `perm_mean +0.2454`; `all_contractive=True`, `max_rho_off=0.2636`).
+  - **Against the time-matched `16h` unmixed T-cell control (`Tcell_16hr[L] - Tcell_16hr_unmixed`)**, T-cell prediction flips negative (`P@20 = 0.6312`, `dir_acc = 0.4656`, `spearman_nz = -0.1845`): the model strongly captures the **canonical `0h -> 16h` effector/activation program**, but does **not** yet resolve subtle tumor-line-specific residuals between already-cultured `16h` T-cell endpoints.
+  - **Two-way vs. one-way parity on `GSE214992`:** Despite active reciprocal coupling (`max_rho_off = 0.2636`), `two_way` and `one_way` scored virtually identically (`tumor`: `0.8812` vs `0.8844`; `tcell`: `0.8281` vs `0.8281`).
+  - **`partner_swap` amplitude vs. ranking caveat:** On `GSE214992`, `partner_swap` (`cognate = 0.300`) sharply collapsed prediction amplitude (`pred_l2`: `2.35 -> 0.039` tumor, `15.04 -> 0.402` T-cell), while rank/top-20 metrics on the T-cell side stayed similar (`0.8281 == 0.8281`) because scaling `cognate` down preserves gene ordering.
+  - **Outcome archive:** All Phase 29–30 frozen Stage-A predictions, SHA-256 manifests, and Stage-B reports are archived in the standalone local repo `cellduo-replays` (`INDEX.json`).
+
 
 
 
