@@ -388,7 +388,7 @@ def load_v1_operator(
     )
     op_model = PairwiseCytoSigOperator(priors, cfg)
     op_cb = PairwiseCytoSigOperator(
-        replace(priors, response_matrix=np.zeros_like(priors.response_matrix)),
+        replace(priors, response_matrix=np.zeros_like(priors.response_matrix), neural_scale=0.0, neural_weights=None),
         replace(cfg, synapse_activation_mode="none", target_replenished=True),
     )
     return op_model, op_cb, priors
@@ -407,15 +407,32 @@ def build_v2_bundle_from_v1(
     refractory_load_km: float = DEFAULT_V2_REFRACTORY_LOAD_KM,
 ) -> dict[str, Any]:
     """Upgrade a single-file v1 bundle into a self-contained `cellduoreplay_v2_{species}.npz` bundle."""
+    for name, val, strict_pos in (
+        ("checkpoint_scale", checkpoint_scale, False),
+        ("immunosupp_scale", immunosupp_scale, False),
+        ("immunosupp_km", immunosupp_km, True),
+        ("immunosupp_floor", immunosupp_floor, False),
+        ("refractory_strength", refractory_strength, False),
+        ("refractory_rate", refractory_rate, False),
+        ("refractory_load_km", refractory_load_km, True),
+    ):
+        fv = float(val)
+        if not np.isfinite(fv) or (fv <= 0.0 if strict_pos else fv < 0.0):
+            raise ValueError(f"Invalid {name}={val!r}; expected finite {'> 0' if strict_pos else '>= 0'}")
+
     v1_path = Path(v1_bundle_path)
     with np.load(v1_path, allow_pickle=False) as z:
         base_genes = [str(g).strip().upper() for g in z["genes"]]
-        species = str(z["species"].item()) if "species" in z else "human"
-        progeny_extra = {
-            k: np.asarray(z[k])
-            for k in ("progeny_pathways", "progeny_genes", "progeny_weights")
-            if k in z
-        }
+        if "species" not in z:
+            raise ValueError(f"Source v1 bundle {v1_path} missing required 'species' metadata")
+        species = str(z["species"].item()).strip().lower()
+        if species not in ("human", "mouse"):
+            raise ValueError(f"Unsupported species {species!r} in {v1_path}; expected 'human' or 'mouse'")
+        required_progeny = ("progeny_pathways", "progeny_genes", "progeny_weights")
+        missing_progeny = [k for k in required_progeny if k not in z]
+        if missing_progeny:
+            raise ValueError(f"Source v1 bundle {v1_path} missing PROGENy keys: {missing_progeny}")
+        progeny_extra = {k: np.asarray(z[k]) for k in required_progeny}
 
     gene_set = set(base_genes)
     extra_genes = [
@@ -473,6 +490,12 @@ def load_v2_operator(
     return_leg_mode: str = "unthresh_return_ligands",
 ) -> tuple[PairwiseCytoSigOperator, PairwiseCytoSigOperator, CytoSigPriors]:
     """Load matched (op_model, op_cb_only, priors) from a single-file v2 bundle."""
+    with np.load(Path(bundle_path), allow_pickle=False) as z:
+        bver = str(z["bundle_version"].item()) if "bundle_version" in z else "unknown"
+    if bver != BUNDLE_V2_FORMAT_VERSION:
+        raise ValueError(
+            f"Expected bundle_version={BUNDLE_V2_FORMAT_VERSION!r} in {bundle_path}, got {bver!r}"
+        )
     priors = CytoSigPriors.from_bundle(genes, bundle_path)
     cfg = PairwiseCytoSigConfig(
         edge_aggregation="expressed_mean",
@@ -492,7 +515,13 @@ def load_v2_operator(
     )
     op_model = PairwiseCytoSigOperator(priors, cfg)
     op_cb = PairwiseCytoSigOperator(
-        replace(priors, response_matrix=np.zeros_like(priors.response_matrix), refractory_strength=0.0),
+        replace(
+            priors,
+            response_matrix=np.zeros_like(priors.response_matrix),
+            neural_scale=0.0,
+            neural_weights=None,
+            refractory_strength=0.0,
+        ),
         replace(cfg, synapse_activation_mode="none", target_replenished=True, return_leg_mode="none", max_step_rho=None),
     )
     return op_model, op_cb, priors

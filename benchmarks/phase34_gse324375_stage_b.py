@@ -123,11 +123,15 @@ def fetch_outcomes_remote(genes_ref: list[str]) -> dict:
             cpm = cnt / max(float(cnt.sum()), 1.0) * 1e6
             return np.log2(cpm + 1.0).astype(np.float32)
 
+        n_b16 = int(b16_mask.sum())
+        n_tc = int(t_mask.sum())
+        if n_b16 < 50 or n_tc < 50:
+            raise RuntimeError(f"Outcome QC failed for {key}: n_b16={n_b16}, n_tc={n_tc} (require >= 50)")
         out[key] = {
             "b16": to_log2cpm(b16_mask),
             "tc": to_log2cpm(t_mask),
-            "n_b16": int(b16_mask.sum()),
-            "n_tc": int(t_mask.sum()),
+            "n_b16": n_b16,
+            "n_tc": n_tc,
         }
     return out
 
@@ -139,7 +143,8 @@ def main() -> None:
         raise RuntimeError(f"SHA-256 mismatch! manifest={manifest['preds_npz_sha256']} actual={actual_sha}")
     print(f"SHA-256 VERIFIED: {actual_sha}", flush=True)
 
-    npz = np.load(PREDS_NPZ, allow_pickle=False)
+    with np.load(PREDS_NPZ, allow_pickle=False) as npz_fh:
+        npz = {k: npz_fh[k].copy() for k in npz_fh.files}
     genes = [str(g) for g in npz["genes"].tolist()]
     b16_0 = npz["b16_0"].astype(np.float64)
     tc_0 = npz["tc_0"].astype(np.float64)

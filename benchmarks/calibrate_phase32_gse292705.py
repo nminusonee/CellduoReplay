@@ -171,11 +171,12 @@ def main() -> None:
             pt_full_ratio.append(mae_pred_f / max(mae_null_f, 1e-12))
         chk_scores[s] = {
             "pt_supp_dmae": pt_supp_dmae,
+            "pt_full_ratio": pt_full_ratio,
             "mean_supp_dmae": float(np.mean(pt_supp_dmae)),
             "max_full_ratio": float(np.max(pt_full_ratio)),
         }
 
-    # LOPO CV for checkpoint_scale
+    # LOPO CV for checkpoint_scale (strictly train-only feasibility filter)
     lopo_chk_picks = []
     lopo_chk_heldout = []
     for hold in range(n_pts):
@@ -183,7 +184,7 @@ def main() -> None:
         best_s = 0.0
         best_val = 0.0
         for s in GRID_SCALE:
-            if chk_scores[s]["max_full_ratio"] > 1.02:
+            if max(chk_scores[s]["pt_full_ratio"][p] for p in train_pts) > 1.02:
                 continue
             tr_val = float(np.mean([chk_scores[s]["pt_supp_dmae"][p] for p in train_pts]))
             if tr_val < best_val:
@@ -218,6 +219,7 @@ def main() -> None:
             pt_full_ratio.append(mae_pred_f / max(mae_null_f, 1e-12))
         sup_scores[s] = {
             "pt_supp_dmae": pt_supp_dmae,
+            "pt_full_ratio": pt_full_ratio,
             "mean_supp_dmae": float(np.mean(pt_supp_dmae)),
             "max_full_ratio": float(np.max(pt_full_ratio)),
         }
@@ -229,7 +231,7 @@ def main() -> None:
         best_s = 0.0
         best_val = 0.0
         for s in GRID_SCALE:
-            if sup_scores[s]["max_full_ratio"] > 1.02:
+            if max(sup_scores[s]["pt_full_ratio"][p] for p in train_pts) > 1.02:
                 continue
             tr_val = float(np.mean([sup_scores[s]["pt_supp_dmae"][p] for p in train_pts]))
             if tr_val < best_val:
@@ -256,14 +258,19 @@ def main() -> None:
             obs_d = obs_combi[p]
             pt_d.append(float(np.mean(np.abs(obs_d[supp_idx] - pred_d[supp_idx]))) - float(np.mean(np.abs(obs_d[supp_idx]))))
             pt_r.append(float(np.mean(np.abs(obs_d - pred_d))) / max(float(np.mean(np.abs(obs_d))), 1e-12))
-        combi_grid[s] = {"pt_supp_dmae": pt_d, "mean_supp_dmae": float(np.mean(pt_d)), "max_full_ratio": float(np.max(pt_r))}
+        combi_grid[s] = {
+            "pt_supp_dmae": pt_d,
+            "pt_full_ratio": pt_r,
+            "mean_supp_dmae": float(np.mean(pt_d)),
+            "max_full_ratio": float(np.max(pt_r)),
+        }
 
     lopo_combi_picks, lopo_combi_heldout = [], []
     for hold in range(n_pts):
         tr = [p for p in range(n_pts) if p != hold]
         best_s, best_v = 0.0, 0.0
         for s in GRID_SCALE:
-            if combi_grid[s]["max_full_ratio"] > 1.02:
+            if max(combi_grid[s]["pt_full_ratio"][p] for p in tr) > 1.02:
                 continue
             v = float(np.mean([combi_grid[s]["pt_supp_dmae"][p] for p in tr]))
             if v < best_v:

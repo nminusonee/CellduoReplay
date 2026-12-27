@@ -517,8 +517,31 @@ class TestV1Packaging(unittest.TestCase):
             )
             self.assertEqual(rep["bundle"]["version"], BUNDLE_V2_FORMAT_VERSION)
             self.assertTrue(rep["safety"]["stability"]["contractive"])
+            self.assertEqual(rep["config"]["return_leg_mode"], "unthresh_return_ligands")
+            self.assertEqual(rep["config"]["manifold_saturation_mode"], "smooth")
+            self.assertAlmostEqual(rep["config"]["refractory_strength"], 1.0)
             self.assertGreater(rep["effector"]["q1_genes"]["n_nonzero_up"], 0)
             self.assertGreater(rep["target"]["q1_genes"]["n_nonzero_up"], 0)
+
+            # Mixed-case gene symbols (e.g. mouse symbols) normalize cleanly in run_triage
+            eff_mixed = {g.capitalize(): v for g, v in eff_prof.items()}
+            tgt_mixed = {g.capitalize(): v for g, v in tgt_prof.items()}
+            rep_mix = run_triage(
+                bundle_path=v2_bundle,
+                effector_profile=eff_mixed,
+                target_profile=tgt_mixed,
+                hours=24.0,
+                steps=4,
+            )
+            self.assertAlmostEqual(
+                rep_mix["safety"]["gating"]["effector_g_eff"],
+                rep["safety"]["gating"]["effector_g_eff"],
+                places=12,
+            )
+
+            # load_v2_operator fails closed on a v1 bundle
+            with self.assertRaises(ValueError):
+                load_v2_operator(genes, v1_bundle)
 
 
 if __name__ == "__main__":

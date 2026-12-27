@@ -13,7 +13,9 @@
     "GSE284664",
     "GSE223987",
     "GSE228094",
-    "GSE201871"
+    "GSE201871",
+    "GSE292705",
+    "GSE196463"
   ],
   "DEV_OPENED_IMMUNE_TARGET": [
     "GSE264477",
@@ -25,7 +27,10 @@
     "GSE137824",
     "GSE215803",
     "GSE154040",
-    "GSE215086"
+    "GSE215086",
+    "GSE214992",
+    "GSE254282",
+    "GSE324375"
   ],
   "DEV_OPENED_NON_IMMUNE": [
     "GSE168405",

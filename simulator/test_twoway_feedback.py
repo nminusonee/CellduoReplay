@@ -521,6 +521,42 @@ class TestTwoWayFeedback(unittest.TestCase):
         # Single-step and multi-step smooth ETD2 must agree (no non-idempotent per-step tanh shrinkage)
         np.testing.assert_allclose(end_cb[:, 19], end_cb_1[:, 19], atol=1e-12)
 
+        # Active T-cell + Tumor two-timescale rollout (z_fast != 0 on T-cell IFNG/TNF) must NOT
+        # double-saturate silent high-expression (>15.0) genes on either T cell or tumor
+        tc = _tcell(ifng=0.2, tnf=0.1)
+        tc[19] = 17.5
+        tu = _tumor(b2m=4.0, ifngr1=3.0)
+        tu[19] = 17.0
+        st_active = np.stack([tc, tu])
+        end_act = op_sm.rollout(st_active, adj, n_steps=4, dt=1.0, homeostatic_targets=st_active, relaxation_rate=1.0, edge_context=ctx)
+        end_act_cb = op_cb.rollout(st_active, adj, n_steps=4, dt=1.0, homeostatic_targets=st_active, relaxation_rate=1.0, edge_context=ctx)
+        np.testing.assert_allclose(end_act[:, 19] - end_act_cb[:, 19], np.zeros(2), atol=1e-12)
+
+    def test_phase33_refractory_edge_context_dose_and_init_validation(self) -> None:
+        """Refractory load respects EdgeContext(dose=0) and __init__ validates Phase 32/33 fields."""
+        base = _make_twoway_priors(syn_scale=2.0, syn_fast_scale=3.0, chk_scale=0.06, adh_scale=0.0)
+        # Invalid Phase 32/33 fields must fail closed in __init__
+        with self.assertRaises(ValueError):
+            PairwiseCytoSigOperator(replace(base, immunosupp_scale=-0.1), _make_cfg())
+        with self.assertRaises(ValueError):
+            PairwiseCytoSigOperator(replace(base, immunosupp_km=0.0), _make_cfg())
+        with self.assertRaises(ValueError):
+            PairwiseCytoSigOperator(replace(base, refractory_strength=-1.0), _make_cfg())
+        with self.assertRaises(ValueError):
+            PairwiseCytoSigOperator(replace(base, refractory_load_km=0.0), _make_cfg())
+
+        pri_ref = replace(base, refractory_strength=1.0, refractory_rate=0.2, refractory_load_km=1.0)
+        op_ref = PairwiseCytoSigOperator(pri_ref, _make_cfg())
+        st = np.stack([_tcell(), _tumor()])
+        adj = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
+        # NaN initial_refractory must fail closed
+        with self.assertRaises(ValueError):
+            op_ref.rollout(st, adj, n_steps=2, dt=1.0, initial_refractory=np.array([np.nan, 0.0]))
+        # Zero dose -> zero cytokine drive load -> zero signal and identical to no-refractory zero-dose
+        ctx0 = EdgeContext(contact=np.ones((2, 2)), soluble=np.ones((2, 2)), cognate=np.ones((2, 2)), dose=np.zeros((2, 2)))
+        _, _, _, _, dload0 = op_ref._aggregate_messages_components(st, adj, edge_context=ctx0, split_fast=True)
+        np.testing.assert_array_equal(dload0, np.zeros(2))
+
 
 if __name__ == "__main__":
     unittest.main()

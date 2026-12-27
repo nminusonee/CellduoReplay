@@ -25,6 +25,7 @@ import numpy as np
 
 from cellduoreplay.bundle import (
     ADHESION_TARGET_GENES,
+    BUNDLE_FORMAT_VERSION,
     BUNDLE_V2_FORMAT_VERSION,
     CHECKPOINT_LIG_GENES,
     CHECKPOINT_REC_GENES,
@@ -376,6 +377,7 @@ def _run_pair(
         homeostatic_targets=states,
         relaxation_rate=rate,
         edge_context=ec_two,
+        target_replenished=target_replenished,
     )
     return {
         "pred_two_eff": pred_two[0],
@@ -435,6 +437,23 @@ def run_triage(
         species = str(z["species"].item()) if "species" in z else "human"
         bundle_version = str(z["bundle_version"].item()) if "bundle_version" in z else "unknown"
 
+    def _norm_profile(prof: Mapping[str, float], label: str) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for k, v in prof.items():
+            gk = str(k).strip().upper()
+            if not gk:
+                continue
+            fv = float(v)
+            if not np.isfinite(fv):
+                raise ValueError(f"Non-finite expression value in {label} for gene {gk}: {v!r}")
+            out[gk] = out.get(gk, 0.0) + fv
+        return out
+
+    effector_profile = _norm_profile(effector_profile, "effector_profile")
+    target_profile = _norm_profile(target_profile, "target_profile")
+    if alt_target_profile is not None:
+        alt_target_profile = _norm_profile(alt_target_profile, "alt_target_profile")
+
     gene_sets = [set(effector_profile.keys()), set(target_profile.keys())]
     if alt_target_profile is not None:
         gene_sets.append(set(alt_target_profile.keys()))
@@ -454,13 +473,18 @@ def run_triage(
             allow_partial_tcr_subunits=allow_partial_tcr,
             target_replenished=target_replenished,
         )
-    else:
+    elif bundle_version == BUNDLE_FORMAT_VERSION:
         op_model, op_cb, priors = load_v1_operator(
             common_genes,
             bundle_path,
             enable_synapse=enable_synapse,
             allow_partial_tcr_subunits=allow_partial_tcr,
             target_replenished=target_replenished,
+        )
+    else:
+        raise ValueError(
+            f"Unsupported bundle_version={bundle_version!r} in {bundle_path}; "
+            f"expected {BUNDLE_FORMAT_VERSION!r} or {BUNDLE_V2_FORMAT_VERSION!r}"
         )
     progeny = load_progeny_from_bundle(bundle_path)
     rate = float(hours / TAU_HOURS)
@@ -517,7 +541,15 @@ def run_triage(
             "checkpoint_blockade": float(checkpoint_blockade),
             "target_replenished": bool(target_replenished),
             "autocrine_mode": str(op_model.config.autocrine_mode),
+            "return_leg_mode": str(op_model.config.return_leg_mode),
+            "manifold_saturation_mode": str(op_model.config.manifold_saturation_mode),
+            "max_step_rho": op_model.config.max_step_rho,
+            "checkpoint_scale": float(priors.checkpoint_scale),
+            "immunosupp_scale": float(priors.immunosupp_scale),
+            "refractory_strength": float(priors.refractory_strength),
+            "refractory_rate": float(priors.refractory_rate),
             "enable_synapse": bool(enable_synapse),
+            "allow_partial_tcr": bool(allow_partial_tcr),
             "top_k": int(top_k),
         },
         "warnings": warnings_list,

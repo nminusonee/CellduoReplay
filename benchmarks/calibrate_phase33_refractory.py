@@ -128,15 +128,14 @@ def main() -> None:
     ctx = EdgeContext(contact=np.ones((2, 2)), soluble=np.ones((2, 2)), cognate=np.ones((2, 2)))
     probes = {d: make_all_probe(genes, float(np.sqrt(np.mean(by_donor[d][0] ** 2)))) for d in DONORS}
 
-    # Baseline 24h peak effector norm (with refractory_strength=0.0) for acute retention check
+    # Baseline 24h peak effector norm per donor (with refractory_strength=0.0) for acute retention check
     op_noref = PairwiseCytoSigOperator(replace(base_priors, refractory_strength=0.0), cfg)
-    base_24h_eff_l2 = []
+    base_24h_eff_l2: dict[str, float] = {}
     for d in DONORS:
         st = np.stack([by_donor[d][0], probes[d]], axis=0)
         y24 = op_noref.rollout(st, adj, n_steps=4, dt=1.0, homeostatic_targets=st, relaxation_rate=1.0, edge_context=ctx)
         ycb = op_noref.rollout(st, adj0, n_steps=4, dt=1.0, homeostatic_targets=st, relaxation_rate=1.0, edge_context=ctx)
-        base_24h_eff_l2.append(float(np.linalg.norm((y24[0] - ycb[0])[eff_idx])))
-    ref_24h_norm = float(np.mean(base_24h_eff_l2))
+        base_24h_eff_l2[d] = float(np.linalg.norm((y24[0] - ycb[0])[eff_idx]))
 
     grid_results: dict[tuple[float, float], dict] = {}
     for rate_u in GRID_RATE:
@@ -145,15 +144,15 @@ def main() -> None:
                 replace(base_priors, refractory_strength=float(s_u), refractory_rate=float(rate_u), refractory_load_km=1.0),
                 cfg,
             )
-            # Check 24h acute retention
-            ret_24 = []
+            # Check per-donor 24h acute retention and chronic MAE/ratio
+            donor_ret_24: dict[str, float] = {}
             donor_eff_mae = {d: [] for d in DONORS}
             donor_full_ratio = {d: [] for d in DONORS}
             for d in DONORS:
                 st = np.stack([by_donor[d][0], probes[d]], axis=0)
                 y24 = op_u.rollout(st, adj, n_steps=4, dt=1.0, homeostatic_targets=st, relaxation_rate=1.0, edge_context=ctx)
                 ycb24 = op_u.rollout(st, adj0, n_steps=4, dt=1.0, homeostatic_targets=st, relaxation_rate=1.0, edge_context=ctx)
-                ret_24.append(float(np.linalg.norm((y24[0] - ycb24[0])[eff_idx])) / max(ref_24h_norm, 1e-12))
+                donor_ret_24[d] = float(np.linalg.norm((y24[0] - ycb24[0])[eff_idx])) / max(base_24h_eff_l2[d], 1e-12)
 
                 for day, hrs in TIMEPOINTS:
                     n_st = max(4, int(round(hrs / 24.0)) * 2)
@@ -167,13 +166,15 @@ def main() -> None:
                     donor_full_ratio[d].append(mae_full / max(mae_cb_full, 1e-12))
 
             grid_results[(s_u, rate_u)] = {
-                "acute_24h_retention": float(np.mean(ret_24)),
+                "donor_ret_24": donor_ret_24,
+                "acute_24h_retention": float(np.mean(list(donor_ret_24.values()))),
                 "donor_mean_eff_mae": {d: float(np.mean(v)) for d, v in donor_eff_mae.items()},
+                "donor_max_full_ratio": {d: float(np.max(v)) for d, v in donor_full_ratio.items()},
                 "mean_eff_mae": float(np.mean([np.mean(v) for v in donor_eff_mae.values()])),
                 "max_full_ratio": float(np.max([np.max(v) for v in donor_full_ratio.values()])),
             }
 
-    # LODO CV over feasible (acute_24h_retention >= 0.85 and max_full_ratio <= 1.02)
+    # LODO CV over strictly train-donor feasible (acute_24h_retention >= 0.85 and max_full_ratio <= 1.02)
     base_eff_mae = grid_results[(0.0, GRID_RATE[0])]["mean_eff_mae"]
     lodo_picks = []
     lodo_heldout_dmae = []
@@ -182,7 +183,9 @@ def main() -> None:
         best_key = (0.0, 0.25)
         best_val = float("inf")
         for key, res in grid_results.items():
-            if res["acute_24h_retention"] < 0.85 or res["max_full_ratio"] > 1.02:
+            tr_ret = float(np.mean([res["donor_ret_24"][d] for d in tr]))
+            tr_max_r = max(res["donor_max_full_ratio"][d] for d in tr)
+            if tr_ret < 0.85 or tr_max_r > 1.02:
                 continue
             v = float(np.mean([res["donor_mean_eff_mae"][d] for d in tr]))
             if v < best_val:
