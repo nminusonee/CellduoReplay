@@ -1,0 +1,128 @@
+# CellduoReplay — Project Roadmap (v2)
+
+> **Living plan for two-way cell-to-cell interaction simulation (`2-cell -> N-cell`).**
+> **North-Star:** Goal is iterable 2-way cell interaction with minimal error blowup, which will allow immunology labs to narrow down what experiments are worth running.
+> **v2 Core Objective:** `CellduoReplay v1.0.0` achieved strong acute (`<= 72h`) Immune–Target triage, **but has NOT yet reached the North Star of a true two-way interaction simulator that can be iterated across multiple steps without major error blowup.** The sole objective of Phases 31–34 is to systematically overcome the three specific empirical bottlenecks identified across Phases 23–30.
+> Agents working in this repository MUST read this file before carrying out any prompt and update the status & Experiment Ledger after completing a milestone or benchmark run (see [AGENTS.md](./AGENTS.md)).
+
+---
+
+## Current Status
+
+- **Active Phase:** **Phase 32 READY — Active `Tumor -> T-cell` Inhibitory & Secondary-Ligand Return Leg** (Phase 31 Gate PASSED).
+- **v1.0.0 Baseline Summary:**
+  - Acute (`4h–72h`) Immune–Target `T -> Tumor` and `TCR-synapse -> T-cell` signaling is validated across multiple prospective studies (`GSE272885`, `GSE205864`, `GSE255002`, `GSE137824`, `GSE215803`, `GSE154040`, `GSE215086`, `GSE214992`), with exact `0.000e+00` off-lineage leak on all 5 non-T-cell negative controls.
+  - Prospective Modal freeze–reveal artifacts from Phases 29–30 are archived in the companion repository `cellduo-replays` (`INDEX.json`).
+- **Immediate Next Step:** Execute **Phase 32 (Step 32.1)** — source and register a primary human CD8+ T-cell + tumor ± anti-PD-1 / PD-L1 external calibration dataset (`CALIBRATION_OPENED`) and calibrate `checkpoint_scale`.
+- **Last Completed:** **Phase 31 (Gate 31 PASS)** — Opt-in step-wise spectral contractivity guard (`max_step_rho < 1.0`), $C^2$ smooth biological manifold bounds (`manifold_saturation_mode="smooth"`), and per-step `check_rollout_stability(..., record_trajectory=True)` implemented and verified (`102/102` simulator tests, `55/55` benchmark tests; 32-step & 64-step dense positive-feedback stress tests strictly contractive at every step).
+
+---
+
+## The Three Bottlenecks Blocking the North Star
+
+Every phase in `ROADMAP2.md` is explicitly designed to eliminate one of these three verified failure modes (see [USEFULFINDS.md](./USEFULFINDS.md) Sections 7–15):
+
+| # | Bottleneck | Empirical Evidence (Phases 23–30) | Target Phase | Concrete Resolution & Exit Gate |
+| :- | :--- | :--- | :--- | :--- |
+| **B1** | **Post-hoc rather than by-construction iterative stability** | Dense reciprocal priors (`NicheNet v2`, `fix1b`) blew up the 2-hop cycle gain (`rho_loop = 1.76–4.68 > 1.0`), forcing aggressive edge pruning just to stay contractive. | **Phase 31** | Hard step-wise off-diagonal spectral/Lipschitz capping ($\rho(J_{\text{off}}(x_t)) \le \rho_{\max} < 1$) + biological expression-manifold bounds inside the operator; zero blowup over 32–64 chained steps. |
+| **B2** | **Weak `Tumor -> T-cell` return leg (effectively one-way)** | On `GSE214992` (16 NSCLC lines ↔ CD8+ T cells), `two_way` tied `one_way` (`0.8812` vs `0.8844` tumor; `0.8281` vs `0.8281` T-cell) and flipped negative vs `16h` unmixed T-cell control (`spearman_nz = -0.1845`). `checkpoint_scale` failed closed to `0.0` on Jurkat (`GSE201871`), leaving tumor lines driving nearly the same T-cell template. | **Phase 32** | Calibrate `PDCD1 <-> CD274/PDCD1LG2` (`checkpoint_scale > 0`) on primary human CD8+ T-cell ± anti-PD-1 data + add spectrally capped secondary-ligand induction (`IFNG -> PD-L1/CXCL9-11/MHC-I`, `TGFB1 -> T-cell`). Strict `two_way > one_way` on both sides + positive `Tcell_co[line] - Tcell_unmixed` residual. |
+| **B3** | **No adaptation / negative feedback past `<= 72h`** | Real T-cell effectors peak and decay (`GSE255888` `T2..T5`) or flip into chronic/exhaustion programs (`GSE255002` `168h`, `PROG = -0.13`), whereas the current ODE grows or holds acute activation monotonically. | **Phase 33** | Augment two-timescale ETD2 `(x_slow, z_fast)` with a bounded slow refractory/exhaustion state $u(t)$ driven by cumulative synapse + cytokine load; reproduce peak-and-decay on `24h -> 168h` without hurting `6h–24h`. |
+| **ALL** | **One-shot `0h -> T` validation instead of multi-step chained rollouts** | All v1 prospective tests evaluated single-horizon jumps (`4h`, `6h`, `8h`, `16h`, `24h`) rather than chained multi-timepoint error accumulation. | **Phase 34** | Multi-timepoint, two-sided prospective Modal freeze–reveal (`0h -> t1 -> t2 -> t3`, chained `k = 1, 2, 4, 8, 16` steps) archived in `cellduo-replays` with bounded error curve and growing `two_way - one_way` lift at later timepoints. |
+
+---
+
+## Non-Negotiable Constraints
+
+1. **Strict Zero-Leakage (`benchmarks/PROTOCOL.md` & Stage-A/B Freeze–Reveal Envelope):** Never fit, tune, or select parameters on target study outcomes. Predictions must be frozen from $t=0$ / monoculture expression and public design metadata only, with Stage-A manifest SHA-256 + `git_commit` + `code_sha256` + prior hashes committed to git **before** opening outcome columns.
+2. **Primary Success Gate (v2 Iterative Two-Way Lab-Utility Gate):**
+   - **Acute & Bidirectional Triage:** Q1–Q4 Lab-Utility Decision Metrics (`benchmarks/lab_utility.py`: Q1 gene triage on `sig_d = x_pred - x_cb_only`, Q2 independent 14-pathway PROGENy + 12-gene TCR effector attribution, Q3a/Q3b contrast triage, Q4 paired `two_way - one_way` feedback lift) strictly beating `cb_only`, multi-seed `sender_perm`, and equal-context `partner_swap`.
+   - **Mandatory Safety Guardrails:** `top500_mae <= cb_only`, `full_mae <= 1.02 * cb_only`, true coupled `max_rho_off(x_k) < 1.0` at **every** rollout step $k$, and `< 1e-12` off-lineage leak on all 5 non-T-cell negative controls (`GSE168405`, `GSE359667`, `GSE264276`, `GSE307755`, `GSE205864:DRG+B16`).
+   - **v2 Iterative & Bidirectional Requirement:** Chained multi-step rollouts must show bounded error growth (no blowup) and a genuine, non-trivial `two_way > one_way` lift driven by the `Tumor -> T-cell` return leg.
+3. **2-Cell $\to$ $N$-Cell Architecture:** Every interaction operator must remain a directed pairwise message $m_{j \to i} = \phi(x_i, x_j)$ with permutation-invariant neighbor aggregation so 2-population co-culture generalizes directly to $N$-cell spatial graphs.
+4. **Modal Compute (`ananimm052`) & `cellduo-replays` Archive:** Run prospective Stage-A freezes on Modal workspace `ananimm052` (clearing overriding `MODAL_TOKEN_*` env vars and setting `$env:MODAL_PROFILE = 'ananimm052'`) and archive all prospective Stage-A/B scripts, manifests, frozen `.npz` arrays, and reports in `cellduo-replays`.
+5. **Git & PII Policy:** Work on `main`. Do **not** push to `origin` unless the user explicitly asks. Keep raw GEO matrices, OmniPath downloads, and temporary score TSVs out of git. Zero local user paths or PII in any committed file.
+6. **Study-Provenance Burn Rule:** Never reuse any `CALIBRATION_OPENED` or `DEV_OPENED` study (see Burn Table below) as a prospective holdout. Every prospective Phase 31+ holdout must be a brand-new untouched GEO accession pre-registered before downloading expression files.
+
+---
+
+## Opened-Study Burn Table (DO NOT Reuse as Prospective Holdouts)
+
+| Classification | Accessions (Permanently Burned / Non-Prospective) | Allowed Use in Phase 31+ |
+| :--- | :--- | :--- |
+| **`EXTERNAL_PRIOR`** | `GSE160311` (FACS human `CAR/TCR/STAR-T` 0–72h), `GSE129486`, `GSE318807`, `GSE147405`, `GSE314128`, `GSE186650`, Zenodo `23896882` / `7074291` | External direction / prior extraction only |
+| **`CALIBRATION_OPENED`** | `GSE284664` (MACS-sorted human `N=4` donors `CAR/TCR/RESET/DARIC/UTD` 18h), `GSE223987` *(invalidated)*, `GSE228094`, `GSE201871` *(anti-PD-1 Jurkat+Raji; fail-closed)* | External scalar / hyperparameter calibration only |
+| **`DEV_OPENED` (Immune–Target)** | `GSE264477`, `GSE185214`, `GSE255888`, `GSE205864`, `GSE272885`, `GSE255002`, `GSE137824`, `GSE215803`, `GSE154040`, **`GSE215086`** *(T-cell-only baseline)*, **`GSE214992`** *(16 NSCLC lines ↔ CD8+ T cells, 0h→16h)* | Dev-grade sanity checks, diagnostics & ablations ONLY — **NEVER prospective** |
+| **`DEV_OPENED` (Non-Immune / Neg-Ctrl)** | `GSE168405`, `GSE359667`, `GSE264276`, `GSE135382`, `GSE200084`, `GSE307755`, `GSE205864:DRG+B16` | Zero-leak negative controls (`< 1e-12`) ONLY |
+| **`EXCLUDED` (Missing Baselines)** | `GSE234707` *(RNA pull-down, no monoculture)*, `GSE284083` *(bulk co-culture, no monoculture)* | Excluded — cannot support leak-free Stage-A freeze |
+| **`CANDIDATE_UNTOUCHED` (Phase 31+ Pool)** | *(To be populated via pre-registration in Phases 32–34: primary human CD8+ anti-PD-1 calibration study + untouched multi-timepoint two-sided holdouts)* | Prospective Stage-A $\to$ Stage-B validation ONLY after pre-registration |
+
+---
+
+## v2 Execution Plan (Phases 31–34)
+
+### Phase 31 — Guaranteed Iterative Stability by Construction *(Targets Bottleneck B1)*
+> **Objective:** Make multi-step error blowup mathematically impossible inside the operator, so rich bidirectional feedback channels can be added safely in Phase 32–33 without ad-hoc edge pruning.
+
+- [x] **Step 31.1 — Spectral-Capped Coupling & Manifold Bounds (`simulator/pairwise_cytosig.py`):**
+  - Add an opt-in, default-off (backward-compatible) **step-wise off-diagonal contractivity guard** (`max_step_rho < 1.0`, e.g., `0.85`) that bounds/damps the effective off-diagonal message gain whenever local sensitivity approaches instability, plus biological expression-manifold bounds (non-negative expression clamp + smooth upper saturation).
+  - Extend `analyze_coupled_stability()` and `check_rollout_stability()` to record per-step `rho_off(x_k)` trajectories across arbitrary rollout horizons $K$.
+- [x] **Step 31.2 — Long-Horizon Stress & Backward-Compatibility Tests (`simulator/test_iterative_stability.py`):**
+  - Verify 32-step and 64-step chained rollouts stay strictly bounded (`max_rho_off(x_k) < 1.0` at every step, zero NaN/Inf, zero unphysical negative drift) even when stressed with dense positive-biased feedback matrices.
+  - Verify bit-identical backward compatibility with all existing v1.0.0 simulator tests (`97/97`) and dev audit benchmarks when the new mode is disabled.
+- [x] **Gate 31:** All simulator + benchmark tests pass (`102/102` simulator, `55/55` benchmark); 64-step dense-feedback stress test remains strictly contractive (`max_rho_off <= 0.85 < 1.0` at every step) with bounded state norm.
+
+---
+
+### Phase 32 — Active `Tumor -> T-cell` Inhibitory & Secondary-Ligand Return Leg *(Targets Bottleneck B2)*
+> **Objective:** Break `two_way == one_way` parity by giving the tumor a real, calibrated transcriptomic return channel onto T cells so distinct tumor lines produce distinct T-cell trajectories.
+
+- [ ] **Step 32.1 — Primary Human CD8+ Checkpoint Calibration (`checkpoint_scale`):**
+  - Identify and register a clean **primary human CD8+ T-cell + tumor ± anti-PD-1 / PD-L1** external dataset as `CALIBRATION_OPENED` (replacing the failed-closed Jurkat `GSE201871` study).
+  - Calibrate the already-wired `PDCD1 <-> CD274/PDCD1LG2` checkpoint brake (`checkpoint_scale`, `checkpoint_km`, `checkpoint_floor`) under minimax `full_mae_ratio` and strict fail-closed validation.
+- [ ] **Step 32.2 — Spectrally Capped Secondary-Ligand Return Channel:**
+  - Introduce a contractive secondary-ligand induction channel (protected by Phase 31 spectral capping) for high-signal bidirectional loops: `IFNG -> tumor CD274 (PD-L1) / CXCL9-11 / MHC-I (B2M, HLA-A/B/C)` and tumor-derived inhibitory signals (`TGFB1` / immunosuppressive ligands `->` T-cell attenuation).
+- [ ] **Step 32.3 — Dev Audit & `GSE214992` Diagnostic Check:**
+  - Verify on `GSE214992` (dev-grade only) whether the return leg lifts `two_way` strictly above `one_way` and improves the `Tcell_16hr[L] - Tcell_16hr_unmixed` residual without regressing any v1 dev study or breaching `< 1e-12` non-T-cell leak.
+- [ ] **Step 32.4 — Prospective Validation (Untouched Multi-Line Two-Sided Holdout):**
+  - Pre-register an untouched multi-line or perturbation two-sided human co-culture, run Modal Stage-A freeze, archive in `cellduo-replays`, and reveal Stage-B.
+- [ ] **Gate 32:** Strict `two_way > one_way` win on both sides, positive tumor-line-specific T-cell residual, `max_rho_off < 1.0` at every step, and `< 1e-12` off-lineage leak on all 5 negative controls.
+
+---
+
+### Phase 33 — Slow Refractory / Exhaustion Dynamics for Long-Horizon Iteration *(Targets Bottleneck B3)*
+> **Objective:** Eliminate monotonic overshoot and post-72h sign flips by modeling intrinsic negative feedback / desensitization / exhaustion inside the ODE.
+
+- [ ] **Step 33.1 — Bounded Refractory State $u(t)$ in Two-Timescale ETD2 (`simulator/pairwise_cytosig.py`):**
+  - Augment `(x_slow, z_fast)` with a bounded slow adaptation/refractory variable $u_i(t) \in [0, 1]$ driven by cumulative synapse + cytokine load (modeling TCR/cytokine receptor internalization, SOCS-like negative feedback, and chronic exhaustion), damping effector drive smoothly over long horizons while preserving fast `4h–24h` onset.
+  - Wire serialization into `to_bundle()` / `from_bundle()` and Jacobian tracking into `analyze_coupled_stability()`.
+- [ ] **Step 33.2 — External Multi-Timepoint Calibration & Dev Verification:**
+  - Calibrate adaptation timescale/strength on external sorted T-cell timecourses (`GSE160311` `0h -> 6h -> 24h -> 72h` + any newly registered `CALIBRATION_OPENED` chronic-stimulation study).
+  - Verify peak-and-decay behavior on dev-grade `GSE255888` (`T1..T5`) and `GSE255002` (`24h -> 168h`), eliminating the `168h` sign-flip (`PROG = -0.13`) without degrading `6h–24h` acute triage.
+- [ ] **Gate 33:** Positive or non-inverted `> 72h` trajectory on dev timecourses, zero acute (`6h–24h`) regression, and strict per-step contractivity (`max_rho_off < 1.0`).
+
+---
+
+### Phase 34 — Multi-Step Iterative Rollout Benchmark & Prospective Freeze–Reveal *(End-to-End North-Star Gate)*
+> **Objective:** Prove the North Star end-to-end on untouched, multi-timepoint, two-sided co-cultures using chained multi-step rollouts instead of one-shot `0h -> T` jumps.
+
+- [ ] **Step 34.1 — Untouched Multi-Timepoint Two-Sided Dataset Sourcing & Pre-Registration:**
+  - Source 1–2 untouched GEO datasets with **both cell populations sorted across `>= 3` timepoints** (e.g., `0h -> 6h/12h -> 24h -> 48h/72h+`) and clean monoculture / `0h` baselines.
+  - Pre-register exact iterative metrics and pass/fail gates before downloading outcome columns.
+- [ ] **Step 34.2 — Chained Multi-Step Modal Stage-A Freeze → Stage-B Reveal (`cellduo-replays`):**
+  - Run chained multi-step rollouts (`k = 1, 2, 4, 8, 16` steps) remotely on Modal, SHA-256 lock and commit Stage-A predictions, then reveal Stage-B and archive everything in `cellduo-replays`.
+- [ ] **Step 34.3 — v2.0.0 Bundle Packaging & Verification:**
+  - Rebuild `cellduoreplay_v2_{human,mouse}.npz` bundles and update CLI/docs if Gate 34 passes.
+- [ ] **Gate 34 (North-Star Gate):**
+  1. **Bounded Iterative Error:** Error norm and `full_mae_ratio` stay bounded (`<= 1.02` vs `cb_only`) across chained steps with zero divergence.
+  2. **Growing Bidirectional Lift:** `two_way - one_way` advantage increases from early (`t1`) to later (`t2/t3`) timepoints, proving genuine multi-hop reciprocal crosstalk.
+  3. **Per-Step Contractivity & Zero Leak:** `max_rho_off(x_k) < 1.0` at every rollout step $k$ and `< 1e-12` leak on all 5 non-T-cell negative controls.
+
+---
+
+## Experiment Ledger (v2 Continuation)
+
+| Date | Run / Commit | Dataset | Verdict | Key Metrics | Takeaways |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 2026-12-27 | `phase29_gse215086_prospective` (Stage-A `f8b6320` → Stage-B `87315c4`; archived in `cellduo-replays` `21a564f`) | `GSE215086` (human T-cell `0h` baseline + tumor co-culture, neutral MHC-I probe) | **`3/4` GATES PASS** (one-way T-cell activation only) | `P@20=0.85 (32.43x)`, `dir_acc=0.95`, `PROGENy rho=+0.4286`, `two_way == one_way (0.85 == 0.85)`, `max_rho_off=0.0` | Confirmed strong one-way T-cell activation on Modal freeze–reveal, but missing tumor RNA-seq baseline collapses two-way evaluation to one-way. |
+| 2026-12-27 | `phase30_gse214992_prospective` (Stage-A `713eec7` → Stage-B `6353b81`; archived in `cellduo-replays` `2cda1fd`) | `GSE214992` (16 human NSCLC lines ↔ CD8+ T cells, `0h -> 16h`, both sides sorted, `38,170` genes) | **MIXED — Canonical `0h->16h` PASS; `two_way` parity & `16h - unmixed` FAIL** | **Tumor (`16h-0h`):** `P@20=0.8812 (16.78x)`, `dir=0.9781`, `sp_nz=+0.3371` vs `perm -0.0073` (`1w=0.8844`). **T-cell (`16h-0h`):** `P@20=0.8281 (5.14x)`, `dir=0.9437`, `sp_nz=+0.5961` (`1w=0.8281`). **T-cell (`16h - unmixed`):** `P@20=0.6312`, `dir=0.4656`, `sp_nz=-0.1845`. `max_rho_off=0.2636` | Directly exposed Bottleneck B2: canonical `0h -> 16h` activation works on both sides, but `two_way` ties `one_way` and fails to resolve tumor-line-specific T-cell residuals. Motivates `ROADMAP2.md` Phases 31–34. |
+| 2026-12-27 | `phase31_iterative_stability` | Dense positive-feedback 32/64-step stress tests + full v1 regression suite | **GATE 31 PASS** | `102/102` simulator tests, `55/55` benchmark tests (`1` skipped); dense feedback raw `rho_off > 2.0` strictly capped to `<= 0.85 < 1.0` at every step over 32 & 64 chained steps; bit-identical backward compatibility when disabled. | Step-wise spectral damping (`max_step_rho`) + $C^2$ soft-knee manifold bounds (`manifold_saturation_mode="smooth"`) guarantee iterative contractivity by construction with zero distortion when already contractive. |

@@ -146,9 +146,3 @@ python -B -m unittest discover -s simulator   # 97/97 pass (requires Node.js for
 The earlier single-agent Tahoe-100M, K562 CRISPR, and heuristic tumor–T-cell stress tests (and their zero-GPU reproducible failure-mode audit) have been moved to a dedicated standalone repository:
 
 - **[nminusonee/cellgemma-diagnostics](https://github.com/nminusonee/cellgemma-diagnostics)**
-
-## Testing On External GPU Servers
-
-I've been running a number of simulations and comparing them to real experimental data, the repository containing results and diagnostics for those can be found at:
-
-- **[nminusonee/cellduo-replays](https://github.com/nminusonee/cellduo-replays)**

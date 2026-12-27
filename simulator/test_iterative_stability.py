@@ -366,6 +366,210 @@ class IterativeStabilityTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 CytoSigPriors.from_npz(self.priors.genes, bad_pw, lr_path)
 
+    @staticmethod
+    def _make_dense_positive_feedback_priors() -> tuple[CytoSigPriors, np.ndarray, np.ndarray]:
+        """Dense positive-biased reciprocal feedback system with raw rho_off > 2.0 (NicheNet-like stress)."""
+        # 6 ligand/receptor pairs + 2 downstream effectors = 14 genes, 6 cytokines
+        genes = (
+            "L0", "R0", "L1", "R1", "L2", "R2",
+            "L3", "R3", "L4", "R4", "L5", "R5",
+            "STAT1", "NFKB1",
+        )
+        cytokines = ("C0", "C1", "C2", "C3", "C4", "C5")
+        resp = np.zeros((len(genes), len(cytokines)), dtype=np.float64)
+        # Dense positive-biased ligand-to-ligand cross-induction (Perron-Frobenius blowup)
+        for c in range(6):
+            for l_idx in range(6):
+                resp[2 * l_idx, c] = 2.8 if l_idx != c else 1.2
+            resp[12, c] = 2.5
+            resp[13, c] = 2.0
+        edges = tuple(((2 * c, 2 * c + 1),) for c in range(6))
+        priors = CytoSigPriors(
+            genes=genes,
+            cytokines=cytokines,
+            response_matrix=resp,
+            cytokine_lr_edges=edges,
+            gene_confidence=np.ones(len(genes), dtype=np.float64),
+        )
+        # Cell 0 and Cell 1 express complementary ligands & receptors at moderate basal levels
+        states0 = np.array(
+            [
+                [0.4, 2.5, 0.3, 2.5, 0.5, 2.0, 0.2, 2.5, 0.3, 2.0, 0.4, 2.5, 1.0, 1.0],
+                [0.3, 2.0, 0.5, 2.5, 0.2, 2.5, 0.4, 2.0, 0.5, 2.5, 0.3, 2.0, 1.0, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        adj = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
+        return priors, states0, adj
+
+    def test_phase31_config_validation(self) -> None:
+        for bad_rho in (0.0, -0.1, 1.0, 1.2, float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError):
+                PairwiseCytoSigConfig(max_step_rho=bad_rho)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            PairwiseCytoSigConfig(manifold_saturation_mode="bogus")
+        for bad_knee in (-0.1, 1.0, 1.5, float("nan"), True):
+            with self.assertRaises(ValueError):
+                PairwiseCytoSigConfig(manifold_knee_frac=bad_knee)  # type: ignore[arg-type]
+        # Valid config succeeds
+        cfg = PairwiseCytoSigConfig(
+            max_step_rho=0.85,
+            manifold_saturation_mode="smooth",
+            manifold_knee_frac=0.75,
+        )
+        self.assertAlmostEqual(cfg.max_step_rho, 0.85)  # type: ignore[arg-type]
+
+    def test_phase31_smooth_manifold_bounds_properties(self) -> None:
+        op = PairwiseCytoSigOperator(
+            self.priors,
+            PairwiseCytoSigConfig(
+                max_expression=20.0,
+                manifold_saturation_mode="smooth",
+                manifold_knee_frac=0.75,
+            ),
+        )
+        vals = np.array([-5.0, -1e-6, 0.0, 1.0, 10.0, 15.0, 16.0, 20.0, 50.0, 1e4], dtype=np.float64)
+        out = op._apply_manifold_bounds(vals)
+        # Non-negative clamp
+        self.assertEqual(out[0], 0.0)
+        self.assertEqual(out[1], 0.0)
+        self.assertEqual(out[2], 0.0)
+        # Exact identity on [0, knee = 15.0]
+        np.testing.assert_array_equal(out[2:6], vals[2:6])
+        # Strictly monotone and strictly bounded below max_expression above knee
+        self.assertTrue(np.all(np.diff(out[5:]) >= 0.0))
+        self.assertTrue(np.all(out[5:-1] < 20.0))
+        self.assertLessEqual(float(out[-1]), 20.0)
+        # Non-expansive derivative 0 <= f'(u) <= 1 everywhere including across knee=15.0
+        grid = np.linspace(0.1, 35.0, 200)
+        eps = 1e-5
+        deriv = (op._apply_manifold_bounds(grid + eps) - op._apply_manifold_bounds(grid - eps)) / (2.0 * eps)
+        self.assertTrue(np.all(deriv >= -1e-9))
+        self.assertTrue(np.all(deriv <= 1.0 + 1e-6))
+
+    def test_phase31_dense_positive_feedback_32_and_64_step_stress(self) -> None:
+        priors, states0, adj = self._make_dense_positive_feedback_priors()
+        # First verify the uncapped operator is genuinely non-contractive (raw rho_off > 2.0)
+        op_uncapped = PairwiseCytoSigOperator(
+            priors,
+            PairwiseCytoSigConfig(
+                step_scale=6.0,
+                response_threshold=0.0,
+                subtract_autocrine=False,
+                dynamics_mode="equilibrium_etd",
+                integrator="etd2",
+                max_step_rho=None,
+            ),
+        )
+        st_uncapped = op_uncapped.analyze_coupled_stability(states0, adj, homeostatic_targets=states0)
+        self.assertGreater(st_uncapped["rho_off"], 2.0)
+        self.assertFalse(st_uncapped["contractive"])
+
+        # Now enable Phase 31 spectral capping + smooth manifold bounds
+        op_capped = PairwiseCytoSigOperator(
+            priors,
+            PairwiseCytoSigConfig(
+                step_scale=6.0,
+                response_threshold=0.0,
+                subtract_autocrine=False,
+                dynamics_mode="equilibrium_etd",
+                integrator="etd2",
+                max_step_rho=0.85,
+                manifold_saturation_mode="smooth",
+            ),
+        )
+        for n_steps, dt in ((32, 8.0), (64, 16.0)):
+            stb = op_capped.check_rollout_stability(
+                states0,
+                adj,
+                n_steps=n_steps,
+                dt=dt,
+                homeostatic_targets=states0,
+                record_trajectory=True,
+            )
+            self.assertEqual(len(stb["rho_off_trajectory"]), n_steps + 1)
+            self.assertEqual(len(stb["state_norm_trajectory"]), n_steps + 1)
+            self.assertTrue(stb["contractive"])
+            self.assertLessEqual(stb["max_rho_off"], 0.85 + 1e-6)
+            self.assertLess(stb["max_rho_off"], 1.0)
+            self.assertLessEqual(stb["max_real_eig_total"], 0.85 + 1e-6)
+            self.assertGreater(stb["raw_rho_off_trajectory"][0], 2.0)
+            self.assertLess(stb["min_spectral_damping"], 1.0)
+            self.assertTrue(all(r < 1.0 for r in stb["rho_off_trajectory"]))
+            self.assertTrue(all(np.isfinite(n) for n in stb["state_norm_trajectory"]))
+
+        # Verify chained 64-step rollout (8 x 8 steps) is bounded, finite, non-negative, and Markov-consistent
+        direct_64 = op_capped.rollout(
+            states0, adj, n_steps=64, dt=16.0, homeostatic_targets=states0, return_trajectory=True
+        )
+        self.assertTrue(np.all(np.isfinite(direct_64)))
+        self.assertGreaterEqual(float(np.min(direct_64)), 0.0)
+        self.assertLess(float(np.max(direct_64)), op_capped.config.max_expression)
+
+        cur = states0.copy()
+        for _ in range(8):
+            cur = op_capped.rollout(cur, adj, n_steps=8, dt=2.0, homeostatic_targets=states0)
+        np.testing.assert_allclose(cur, direct_64[-1], atol=1e-12)
+
+    def test_phase31_backward_compatibility_and_no_distortion_when_safe(self) -> None:
+        # When already contractive (raw rho_off < 0.85), max_step_rho=0.85 produces bit-identical output
+        op_default = PairwiseCytoSigOperator(
+            self.priors,
+            PairwiseCytoSigConfig(
+                step_scale=0.5,
+                response_threshold=0.0,
+                dynamics_mode="equilibrium_etd",
+                integrator="etd2",
+            ),
+        )
+        op_guarded = PairwiseCytoSigOperator(
+            self.priors,
+            PairwiseCytoSigConfig(
+                step_scale=0.5,
+                response_threshold=0.0,
+                dynamics_mode="equilibrium_etd",
+                integrator="etd2",
+                max_step_rho=0.85,
+                manifold_saturation_mode="clip",
+            ),
+        )
+        st_def = op_default.analyze_coupled_stability(self.states0, self.adj, homeostatic_targets=self.states0)
+        st_grd = op_guarded.analyze_coupled_stability(self.states0, self.adj, homeostatic_targets=self.states0)
+        self.assertEqual(st_def["spectral_damping"], 1.0)
+        self.assertEqual(st_grd["spectral_damping"], 1.0)
+        self.assertEqual(st_def["rho_off"], st_def["raw_rho_off"])
+        self.assertAlmostEqual(st_def["rho_off"], st_grd["rho_off"], places=12)
+
+        y_def = op_default.rollout(self.states0, self.adj, n_steps=8, dt=2.0, homeostatic_targets=self.states0)
+        y_grd = op_guarded.rollout(self.states0, self.adj, n_steps=8, dt=2.0, homeostatic_targets=self.states0)
+        np.testing.assert_array_equal(y_def, y_grd)
+
+    def test_phase31_check_rollout_stability_step_stride(self) -> None:
+        op = PairwiseCytoSigOperator(
+            self.priors,
+            PairwiseCytoSigConfig(
+                step_scale=0.5,
+                response_threshold=0.0,
+                dynamics_mode="equilibrium_etd",
+                integrator="etd2",
+            ),
+        )
+        stb8 = op.check_rollout_stability(
+            self.states0, self.adj, n_steps=32, dt=4.0, record_trajectory=True, step_stride=8
+        )
+        self.assertEqual(stb8["step_indices"], [0, 8, 16, 24, 32])
+        self.assertEqual(len(stb8["rho_off_trajectory"]), 5)
+
+        stb10 = op.check_rollout_stability(
+            self.states0, self.adj, n_steps=32, dt=4.0, record_trajectory=True, step_stride=10
+        )
+        self.assertEqual(stb10["step_indices"], [0, 10, 20, 30, 32])
+
+        with self.assertRaises(ValueError):
+            op.check_rollout_stability(
+                self.states0, self.adj, n_steps=4, dt=1.0, record_trajectory=True, step_stride=0
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

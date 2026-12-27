@@ -1280,6 +1280,10 @@ class PairwiseCytoSigConfig:
     # Phase 28 (Decision 2AB): Optional target-viability decay for single-challenge >72h clearance
     target_replenished: bool = True
     viability_kill_rate: float = 0.5
+    # Phase 31: Opt-in step-wise spectral contractivity guard & biological manifold bounds (default-off)
+    max_step_rho: float | None = None
+    manifold_saturation_mode: str = "clip"  # "clip" (legacy) or "smooth" (C2 soft-knee upper saturation)
+    manifold_knee_frac: float = 0.75
 
     def __post_init__(self) -> None:
         if self.edge_aggregation not in ("mean", "expressed_mean", "max"):
@@ -1325,6 +1329,29 @@ class PairwiseCytoSigConfig:
             raise ValueError(f"target_replenished must be bool, got {self.target_replenished!r}")
         if not np.isfinite(self.viability_kill_rate) or self.viability_kill_rate < 0.0:
             raise ValueError(f"viability_kill_rate must be finite and >= 0, got {self.viability_kill_rate}")
+        if self.max_step_rho is not None:
+            if (
+                isinstance(self.max_step_rho, bool)
+                or not np.isfinite(self.max_step_rho)
+                or self.max_step_rho <= 0.0
+                or self.max_step_rho >= 1.0
+            ):
+                raise ValueError(
+                    f"max_step_rho must be None or a finite float in (0, 1), got {self.max_step_rho!r}"
+                )
+        if self.manifold_saturation_mode not in ("clip", "smooth"):
+            raise ValueError(
+                f"Unknown manifold_saturation_mode: {self.manifold_saturation_mode!r}"
+            )
+        if (
+            isinstance(self.manifold_knee_frac, bool)
+            or not np.isfinite(self.manifold_knee_frac)
+            or self.manifold_knee_frac < 0.0
+            or self.manifold_knee_frac >= 1.0
+        ):
+            raise ValueError(
+                f"manifold_knee_frac must be finite in [0, 1), got {self.manifold_knee_frac!r}"
+            )
 
 
 class PairwiseCytoSigOperator:
@@ -2248,6 +2275,20 @@ class PairwiseCytoSigOperator:
         aggregated, _ = self._aggregate_messages_and_loads(states, adjacency, edge_context=edge_context)
         return aggregated
 
+    def _apply_manifold_bounds(self, val: np.ndarray) -> np.ndarray:
+        """Project expression onto biological manifold [0, max_expression] via hard clip or C2 smooth saturation."""
+        max_expr = float(self.config.max_expression)
+        if self.config.manifold_saturation_mode == "clip":
+            return np.clip(val, 0.0, max_expr)
+        pos = np.maximum(val, 0.0)
+        knee = float(self.config.manifold_knee_frac) * max_expr
+        headroom = max_expr - knee
+        if headroom <= 0.0:
+            return np.minimum(pos, max_expr)
+        excess = np.maximum(pos - knee, 0.0)
+        sat = knee + headroom * np.tanh(excess / headroom)
+        return np.where(pos > knee, sat, pos)
+
     def equilibrium_target(
         self,
         states: np.ndarray,
@@ -2256,8 +2297,9 @@ class PairwiseCytoSigOperator:
         edge_context: EdgeContext | None = None,
         *,
         basal_loads: np.ndarray | None = None,
+        gain_scale: float = 1.0,
     ) -> np.ndarray:
-        """Compute moving coupled equilibrium x*(x) = clip((1 - beta*L) b + alpha * W m(x), 0, max_expr)."""
+        """Compute moving coupled equilibrium x*(x) = B((1 - beta*L) b + gain_scale * alpha * W m(x))."""
         states = np.asarray(states, dtype=np.float64)
         homeostatic_targets = np.asarray(homeostatic_targets, dtype=np.float64)
         if homeostatic_targets.shape != states.shape:
@@ -2266,6 +2308,7 @@ class PairwiseCytoSigOperator:
             )
         if not np.all(np.isfinite(homeostatic_targets)):
             raise ValueError("Non-finite values in homeostatic_targets")
+        alpha_eff = float(self.config.step_scale) * float(gain_scale)
         beta = 0.0 if self.priors.basal_attenuation is None else float(self.priors.basal_attenuation)
         if beta > 0.0:
             agg, dyn_loads = self._aggregate_messages_and_loads(states, adjacency, edge_context=edge_context)
@@ -2276,9 +2319,9 @@ class PairwiseCytoSigOperator:
             else:
                 loads = dyn_loads
             attenuated_base = (1.0 - beta * loads[:, None]) * homeostatic_targets
-            return np.clip(attenuated_base + self.config.step_scale * agg, 0.0, self.config.max_expression)
+            return self._apply_manifold_bounds(attenuated_base + alpha_eff * agg)
         agg = self.aggregate_messages(states, adjacency, edge_context=edge_context)
-        return np.clip(homeostatic_targets + self.config.step_scale * agg, 0.0, self.config.max_expression)
+        return self._apply_manifold_bounds(homeostatic_targets + alpha_eff * agg)
 
     def estimate_feedback_lipschitz(
         self,
@@ -2373,7 +2416,7 @@ class PairwiseCytoSigOperator:
                 sub.update(int(x) for x in np.asarray(st_idx).tolist() if int(x) >= 0)
         return np.asarray(sorted(sub), dtype=np.int64)
 
-    def analyze_coupled_stability(
+    def _analyze_coupled_stability_raw(
         self,
         states: np.ndarray,
         adjacency: np.ndarray,
@@ -2382,18 +2425,9 @@ class PairwiseCytoSigOperator:
         homeostatic_targets: np.ndarray | None = None,
         eps: float = 1e-4,
         freeze_basal_load: bool = True,
+        gain_scale: float = 1.0,
     ) -> dict[str, Any]:
-        """Exact coupled Jacobian analysis over S = L U R U T_tcr U T_tgt U supp(v_syn) U P_comp.
-
-        Differentiates the exact operator (including synapse_activation_mode, RMS scale s_rec/s_snd,
-        and optional dynamic basal_attenuation) to compute:
-          - rho_off: spectral radius rho(J_off) of off-diagonal intercellular coupling blocks (i != j)
-          - rho_cycle2: spectral radius rho(J_off^2) of 2-hop cycles
-          - max_real_eig_total: max Re(lambda(J_total)) for full ETD equilibrium Jacobian
-            (ODE dx/dt = gamma*(x*(x) - x) is locally stable iff max Re(lambda(J_total)) < 1.0)
-          - rho_total: spectral radius rho(J_total)
-          - contractive: bool(rho_off < 1.0 and max_real_eig_total < 1.0)
-        """
+        """Exact coupled Jacobian analysis for a fixed message gain_scale."""
         states = np.asarray(states, dtype=np.float64)
         adjacency = np.asarray(adjacency, dtype=np.float64)
         if states.ndim != 2:
@@ -2439,7 +2473,7 @@ class PairwiseCytoSigOperator:
 
         beta = 0.0 if self.priors.basal_attenuation is None else float(self.priors.basal_attenuation)
         dyn_beta = beta > 0.0 and targets is not None and not freeze_basal_load
-        alpha = float(self.config.step_scale)
+        alpha = float(self.config.step_scale) * float(gain_scale)
         max_expr = float(self.config.max_expression)
 
         base_msg: dict[tuple[int, int], np.ndarray] = {}
@@ -2482,7 +2516,7 @@ class PairwiseCytoSigOperator:
                 val = (1.0 - beta * base_L[i]) * targets[i, sub_idx] + alpha * agg_i
             else:
                 val = targets[i, sub_idx] + alpha * agg_i
-            return np.clip(val, 0.0, max_expr)
+            return self._apply_manifold_bounds(val)
 
         base_eq = np.stack([_eq_from(i, base_agg[i], float(base_raw_load[i])) for i in range(n_cells)])
 
@@ -2595,6 +2629,105 @@ class PairwiseCytoSigOperator:
             "contractive": bool(rho_off < 1.0 and max_real_total < 1.0),
         }
 
+    def analyze_coupled_stability(
+        self,
+        states: np.ndarray,
+        adjacency: np.ndarray,
+        *,
+        edge_context: EdgeContext | None = None,
+        homeostatic_targets: np.ndarray | None = None,
+        eps: float = 1e-4,
+        freeze_basal_load: bool = True,
+        apply_spectral_cap: bool = True,
+    ) -> dict[str, Any]:
+        """Exact coupled Jacobian analysis over S = L U R U T_tcr U T_tgt U supp(v_syn) U P_comp.
+
+        Differentiates the exact operator (including synapse_activation_mode, RMS scale s_rec/s_snd,
+        optional dynamic basal_attenuation, manifold bounds, and optional step-wise max_step_rho
+        spectral damping) to compute:
+          - rho_off: spectral radius rho(J_off) of off-diagonal intercellular coupling blocks (i != j)
+          - raw_rho_off: uncapped spectral radius before max_step_rho damping
+          - spectral_damping: applied gain multiplier in (0, 1] (1.0 when uncapped or below cap)
+          - rho_cycle2: spectral radius rho(J_off^2) of 2-hop cycles
+          - max_real_eig_total: max Re(lambda(J_total)) for full ETD equilibrium Jacobian
+            (ODE dx/dt = gamma*(x*(x) - x) is locally stable iff max Re(lambda(J_total)) < 1.0)
+          - rho_total: spectral radius rho(J_total)
+          - contractive: bool(rho_off < 1.0 and max_real_eig_total < 1.0)
+        """
+        raw = self._analyze_coupled_stability_raw(
+            states,
+            adjacency,
+            edge_context=edge_context,
+            homeostatic_targets=homeostatic_targets,
+            eps=eps,
+            freeze_basal_load=freeze_basal_load,
+            gain_scale=1.0,
+        )
+        raw_rho_off = float(raw["rho_off"])
+        cap = self.config.max_step_rho
+        if cap is None or not apply_spectral_cap:
+            raw["raw_rho_off"] = raw_rho_off
+            raw["spectral_damping"] = 1.0
+            return raw
+
+        eff_rho = max(raw_rho_off, max(0.0, float(raw["max_real_eig_total"])))
+        if eff_rho <= cap:
+            raw["raw_rho_off"] = raw_rho_off
+            raw["spectral_damping"] = 1.0
+            return raw
+
+        g_cap = cap / eff_rho
+        capped = self._analyze_coupled_stability_raw(
+            states,
+            adjacency,
+            edge_context=edge_context,
+            homeostatic_targets=homeostatic_targets,
+            eps=eps,
+            freeze_basal_load=freeze_basal_load,
+            gain_scale=g_cap,
+        )
+        # Refine if reducing gain_scale unclipped a previously saturated coordinate
+        for _ in range(3):
+            capped_eff = max(float(capped["rho_off"]), max(0.0, float(capped["max_real_eig_total"])))
+            if capped_eff <= cap + 1e-9:
+                break
+            g_cap *= (cap / capped_eff) * 0.995
+            capped = self._analyze_coupled_stability_raw(
+                states,
+                adjacency,
+                edge_context=edge_context,
+                homeostatic_targets=homeostatic_targets,
+                eps=eps,
+                freeze_basal_load=freeze_basal_load,
+                gain_scale=g_cap,
+            )
+        capped["raw_rho_off"] = raw_rho_off
+        capped["spectral_damping"] = float(g_cap)
+        return capped
+
+    def _compute_step_spectral_damping(
+        self,
+        states: np.ndarray,
+        adjacency: np.ndarray,
+        *,
+        edge_context: EdgeContext | None = None,
+        homeostatic_targets: np.ndarray | None = None,
+        eps: float = 1e-4,
+    ) -> float:
+        """Compute step-wise off-diagonal contractivity damping factor g_cap in (0, 1]."""
+        if self.config.max_step_rho is None:
+            return 1.0
+        st = self.analyze_coupled_stability(
+            states,
+            adjacency,
+            edge_context=edge_context,
+            homeostatic_targets=homeostatic_targets,
+            eps=eps,
+            freeze_basal_load=True,
+            apply_spectral_cap=True,
+        )
+        return float(st["spectral_damping"])
+
     def estimate_intercellular_loop_gain(
         self,
         states: np.ndarray,
@@ -2632,33 +2765,84 @@ class PairwiseCytoSigOperator:
         edge_context: EdgeContext | None = None,
         eps: float = 1e-4,
         target_replenished: bool | None = None,
+        record_trajectory: bool = False,
+        step_stride: int = 1,
     ) -> dict[str, Any]:
-        """Verify true coupled stability at BOTH t=0 and rollout endpoint x(T)."""
+        """Verify true coupled stability at t=0 and x(T), or across every rollout step x_k."""
+        if isinstance(step_stride, bool) or not isinstance(step_stride, int) or step_stride < 1:
+            raise ValueError(f"step_stride must be an integer >= 1, got {step_stride!r}")
         targets = states if homeostatic_targets is None else homeostatic_targets
-        end_states = self.rollout(
+        if not record_trajectory:
+            end_states = self.rollout(
+                states,
+                adjacency,
+                n_steps=n_steps,
+                dt=dt,
+                homeostatic_targets=targets,
+                relaxation_rate=relaxation_rate,
+                edge_context=edge_context,
+                target_replenished=target_replenished,
+            )
+            st0 = self.analyze_coupled_stability(
+                states, adjacency, edge_context=edge_context, homeostatic_targets=targets, eps=eps
+            )
+            st_end = self.analyze_coupled_stability(
+                end_states, adjacency, edge_context=edge_context, homeostatic_targets=targets, eps=eps
+            )
+            max_rho_off = max(float(st0["rho_off"]), float(st_end["rho_off"]))
+            max_real_total = max(float(st0["max_real_eig_total"]), float(st_end["max_real_eig_total"]))
+            return {
+                "t0": st0,
+                "t_end": st_end,
+                "max_rho_off": max_rho_off,
+                "max_real_eig_total": max_real_total,
+                "contractive": bool(st0["contractive"] and st_end["contractive"]),
+            }
+
+        traj = self.rollout(
             states,
             adjacency,
             n_steps=n_steps,
             dt=dt,
             homeostatic_targets=targets,
             relaxation_rate=relaxation_rate,
+            return_trajectory=True,
             edge_context=edge_context,
             target_replenished=target_replenished,
         )
-        st0 = self.analyze_coupled_stability(
-            states, adjacency, edge_context=edge_context, homeostatic_targets=targets, eps=eps
-        )
-        st_end = self.analyze_coupled_stability(
-            end_states, adjacency, edge_context=edge_context, homeostatic_targets=targets, eps=eps
-        )
-        max_rho_off = max(float(st0["rho_off"]), float(st_end["rho_off"]))
-        max_real_total = max(float(st0["max_real_eig_total"]), float(st_end["max_real_eig_total"]))
+        step_indices = list(range(0, n_steps + 1, step_stride))
+        if step_indices[-1] != n_steps:
+            step_indices.append(n_steps)
+        step_reports: list[dict[str, Any]] = []
+        rho_off_traj: list[float] = []
+        raw_rho_off_traj: list[float] = []
+        max_real_traj: list[float] = []
+        damping_traj: list[float] = []
+        norm_traj: list[float] = []
+        for idx in step_indices:
+            st_k = self.analyze_coupled_stability(
+                traj[idx], adjacency, edge_context=edge_context, homeostatic_targets=targets, eps=eps
+            )
+            step_reports.append(st_k)
+            rho_off_traj.append(float(st_k["rho_off"]))
+            raw_rho_off_traj.append(float(st_k["raw_rho_off"]))
+            max_real_traj.append(float(st_k["max_real_eig_total"]))
+            damping_traj.append(float(st_k["spectral_damping"]))
+            norm_traj.append(float(np.linalg.norm(traj[idx])))
         return {
-            "t0": st0,
-            "t_end": st_end,
-            "max_rho_off": max_rho_off,
-            "max_real_eig_total": max_real_total,
-            "contractive": bool(st0["contractive"] and st_end["contractive"]),
+            "t0": step_reports[0],
+            "t_end": step_reports[-1],
+            "max_rho_off": max(rho_off_traj),
+            "max_real_eig_total": max(max_real_traj),
+            "min_spectral_damping": min(damping_traj),
+            "contractive": bool(all(st["contractive"] for st in step_reports)),
+            "step_indices": step_indices,
+            "rho_off_trajectory": rho_off_traj,
+            "raw_rho_off_trajectory": raw_rho_off_traj,
+            "max_real_eig_trajectory": max_real_traj,
+            "spectral_damping_trajectory": damping_traj,
+            "state_norm_trajectory": norm_traj,
+            "step_reports": step_reports,
         }
 
     def step(
@@ -2671,6 +2855,7 @@ class PairwiseCytoSigOperator:
         edge_context: EdgeContext | None = None,
         *,
         basal_loads: np.ndarray | None = None,
+        gain_scale: float | None = None,
     ) -> np.ndarray:
         """Advance N cell/population states (N, G) by one coupled step using adjacency (N, N)."""
         if not np.isfinite(dt) or dt < 0.0:
@@ -2680,21 +2865,50 @@ class PairwiseCytoSigOperator:
         states = np.asarray(states, dtype=np.float64)
         if self.config.dynamics_mode == "equilibrium_etd":
             targets = states if homeostatic_targets is None else np.asarray(homeostatic_targets, dtype=np.float64)
+            g_cap = (
+                self._compute_step_spectral_damping(
+                    states, adjacency, edge_context=edge_context, homeostatic_targets=targets
+                )
+                if gain_scale is None
+                else float(gain_scale)
+            )
             decay = float(np.exp(-relaxation_rate * dt))
             eq0 = self.equilibrium_target(
-                states, adjacency, targets, edge_context=edge_context, basal_loads=basal_loads
+                states,
+                adjacency,
+                targets,
+                edge_context=edge_context,
+                basal_loads=basal_loads,
+                gain_scale=g_cap,
             )
             if self.config.integrator == "etd2":
                 half_decay = float(np.exp(-0.5 * relaxation_rate * dt))
                 mid = half_decay * states + (1.0 - half_decay) * eq0
-                eq_mid = self.equilibrium_target(
-                    mid, adjacency, targets, edge_context=edge_context, basal_loads=basal_loads
+                g_mid = (
+                    self._compute_step_spectral_damping(
+                        mid, adjacency, edge_context=edge_context, homeostatic_targets=targets
+                    )
+                    if (gain_scale is None and self.config.max_step_rho is not None)
+                    else g_cap
                 )
-                return np.clip(decay * states + (1.0 - decay) * eq_mid, 0.0, self.config.max_expression)
-            return np.clip(decay * states + (1.0 - decay) * eq0, 0.0, self.config.max_expression)
+                eq_mid = self.equilibrium_target(
+                    mid,
+                    adjacency,
+                    targets,
+                    edge_context=edge_context,
+                    basal_loads=basal_loads,
+                    gain_scale=g_mid,
+                )
+                return self._apply_manifold_bounds(decay * states + (1.0 - decay) * eq_mid)
+            return self._apply_manifold_bounds(decay * states + (1.0 - decay) * eq0)
 
+        g_cap = (
+            self._compute_step_spectral_damping(states, adjacency, edge_context=edge_context)
+            if gain_scale is None
+            else float(gain_scale)
+        )
         aggregated = self.aggregate_messages(states, adjacency, edge_context=edge_context)
-        return np.clip(states + self.config.step_scale * dt * aggregated, 0.0, self.config.max_expression)
+        return self._apply_manifold_bounds(states + (self.config.step_scale * g_cap) * dt * aggregated)
 
     def rollout(
         self,
@@ -2776,6 +2990,10 @@ class PairwiseCytoSigOperator:
                 else targets
             )
             for k in range(n_steps):
+                g_cap0 = self._compute_step_spectral_damping(
+                    cur, adjacency, edge_context=edge_context, homeostatic_targets=targets
+                )
+                alpha_eff0 = alpha * g_cap0
                 agg_s0, agg_f0, _, kf0 = self._aggregate_messages_components(
                     cur,
                     adjacency,
@@ -2783,9 +3001,9 @@ class PairwiseCytoSigOperator:
                     split_fast=use_two_ts,
                     sender_viability=viability if use_viability else None,
                 )
-                eq_s0 = np.clip(att_base + alpha * agg_s0, 0.0, max_expr)
+                eq_s0 = self._apply_manifold_bounds(att_base + alpha_eff0 * agg_s0)
                 eq_f0 = (
-                    np.clip(alpha * agg_f0, -max_expr, max_expr)
+                    np.clip(alpha_eff0 * agg_f0, -max_expr, max_expr)
                     if (use_two_ts and agg_f0 is not None)
                     else None
                 )
@@ -2793,14 +3011,18 @@ class PairwiseCytoSigOperator:
                     xs_mid = half_s * x_slow + (1.0 - half_s) * eq_s0
                     if use_two_ts and z_fast is not None and eq_f0 is not None:
                         zf_mid = half_f * z_fast + (1.0 - half_f) * eq_f0
-                        cur_mid = np.clip(xs_mid + zf_mid, 0.0, max_expr)
+                        cur_mid = self._apply_manifold_bounds(xs_mid + zf_mid)
                     else:
-                        cur_mid = np.clip(xs_mid, 0.0, max_expr)
+                        cur_mid = self._apply_manifold_bounds(xs_mid)
                     v_mid = (
                         viability * np.exp(-0.5 * relaxation_rate * sub_dt * kill_rate * kf0)
                         if use_viability
                         else None
                     )
+                    g_capm = self._compute_step_spectral_damping(
+                        cur_mid, adjacency, edge_context=edge_context, homeostatic_targets=targets
+                    )
+                    alpha_effm = alpha * g_capm
                     agg_sm, agg_fm, _, kfm = self._aggregate_messages_components(
                         cur_mid,
                         adjacency,
@@ -2808,21 +3030,21 @@ class PairwiseCytoSigOperator:
                         split_fast=use_two_ts,
                         sender_viability=v_mid,
                     )
-                    eq_sm = np.clip(att_base + alpha * agg_sm, 0.0, max_expr)
-                    x_slow = np.clip(decay_s * x_slow + (1.0 - decay_s) * eq_sm, 0.0, max_expr)
+                    eq_sm = self._apply_manifold_bounds(att_base + alpha_effm * agg_sm)
+                    x_slow = self._apply_manifold_bounds(decay_s * x_slow + (1.0 - decay_s) * eq_sm)
                     if use_two_ts and z_fast is not None and agg_fm is not None:
-                        eq_fm = np.clip(alpha * agg_fm, -max_expr, max_expr)
+                        eq_fm = np.clip(alpha_effm * agg_fm, -max_expr, max_expr)
                         z_fast = decay_f * z_fast + (1.0 - decay_f) * eq_fm
-                        cur = np.clip(x_slow + z_fast, 0.0, max_expr)
+                        cur = self._apply_manifold_bounds(x_slow + z_fast)
                     else:
                         cur = x_slow
                     if use_viability:
                         viability = viability * np.exp(-relaxation_rate * sub_dt * kill_rate * kfm)
                 else:
-                    x_slow = np.clip(decay_s * x_slow + (1.0 - decay_s) * eq_s0, 0.0, max_expr)
+                    x_slow = self._apply_manifold_bounds(decay_s * x_slow + (1.0 - decay_s) * eq_s0)
                     if use_two_ts and z_fast is not None and eq_f0 is not None:
                         z_fast = decay_f * z_fast + (1.0 - decay_f) * eq_f0
-                        cur = np.clip(x_slow + z_fast, 0.0, max_expr)
+                        cur = self._apply_manifold_bounds(x_slow + z_fast)
                     else:
                         cur = x_slow
                     if use_viability:
@@ -2834,6 +3056,7 @@ class PairwiseCytoSigOperator:
                 if homeostatic_targets is not None and relaxation_rate > 0.0:
                     decay = float(np.exp(-relaxation_rate * sub_dt))
                     cur = targets + decay * (cur - targets)
+                g_cap0 = self._compute_step_spectral_damping(cur, adjacency, edge_context=edge_context)
                 agg0, _, _, kf0 = self._aggregate_messages_components(
                     cur,
                     adjacency,
@@ -2841,7 +3064,7 @@ class PairwiseCytoSigOperator:
                     split_fast=False,
                     sender_viability=viability if use_viability else None,
                 )
-                cur = np.clip(cur + alpha * sub_dt * agg0, 0.0, max_expr)
+                cur = self._apply_manifold_bounds(cur + (alpha * g_cap0) * sub_dt * agg0)
                 if use_viability:
                     viability = viability * np.exp(-relaxation_rate * sub_dt * kill_rate * kf0)
                 if traj is not None:

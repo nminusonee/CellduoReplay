@@ -152,6 +152,10 @@
   - **`partner_swap` amplitude vs. ranking caveat:** On `GSE214992`, `partner_swap` (`cognate = 0.300`) sharply collapsed prediction amplitude (`pred_l2`: `2.35 -> 0.039` tumor, `15.04 -> 0.402` T-cell), while rank/top-20 metrics on the T-cell side stayed similar (`0.8281 == 0.8281`) because scaling `cognate` down preserves gene ordering.
   - **Outcome archive:** All Phase 29–30 frozen Stage-A predictions, SHA-256 manifests, and Stage-B reports are archived in the standalone local repo `cellduo-replays` (`INDEX.json`).
 
+### 16. Phase 31 By-Construction Iterative Stability (`max_step_rho` + $C^2$ Manifold Saturation)
+- **Step-wise spectral damping (`max_step_rho < 1.0`, default `None`):** Scaling the message gain by `g_cap = min(1.0, max_step_rho / max(rho_off, max(0, max_real_eig_total)))` with up to 3 clip-unmasking refinement passes strictly guarantees `rho_off(x_k) <= max_step_rho < 1.0` and `max_real_eig_total(x_k) <= max_step_rho < 1.0` at every rollout step $k$ (even on dense positive-biased feedback matrices with raw `rho_off > 2.0` over 64 chained steps), while producing **bit-identical** outputs when disabled or when the system is already contractive.
+- **$C^2$ soft-knee manifold bounds (`manifold_saturation_mode="smooth"`, `manifold_knee_frac=0.75`):** Exact identity on `[0, 0.75 * max_expression]` (zero distortion of normal biological log1p expression), non-negative clamp below `0`, and `knee + h * tanh((u - knee) / h)` above `knee` with $0 \le f'(u) \le 1$ everywhere (strictly non-expansive, never amplifies Jacobian eigenvalues).
+
 
 
 
