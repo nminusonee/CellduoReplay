@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cellduoreplay"
-version = "1.0.0"
+version = "1.0.1"
 description = "CellduoReplay: Contractive 2-cell -> N-cell immune-target co-culture interaction simulator and lab triage CLI"
 readme = "README.md"
 requires-python = ">=3.11"
