@@ -122,6 +122,10 @@ class CytoSigPriors:
     immunosupp_scale: float = 0.0
     immunosupp_km: float = 0.5
     immunosupp_floor: float = 0.25
+    # Phase 33: Bounded slow refractory / exhaustion adaptation u_i(t) in [0, 1] (default 0.0 = OFF)
+    refractory_strength: float = 0.0
+    refractory_rate: float = 0.25
+    refractory_load_km: float = 1.0
 
     @staticmethod
     def _load_lr_edges(
@@ -824,6 +828,22 @@ class CytoSigPriors:
                     "floor": sup_fl,
                 }
 
+            ref_strength = 0.0
+            if "refractory_strength" in data:
+                ref_strength = _scalar_float(data["refractory_strength"], "refractory_strength", npz_path)
+                if not math.isfinite(ref_strength) or ref_strength < 0.0:
+                    raise ValueError(f"Invalid refractory_strength={ref_strength} in {npz_path}")
+            ref_rate = 0.25
+            if "refractory_rate" in data:
+                ref_rate = _scalar_float(data["refractory_rate"], "refractory_rate", npz_path)
+                if not math.isfinite(ref_rate) or ref_rate <= 0.0:
+                    raise ValueError(f"Invalid refractory_rate={ref_rate} in {npz_path}")
+            ref_km = 1.0
+            if "refractory_load_km" in data:
+                ref_km = _scalar_float(data["refractory_load_km"], "refractory_load_km", npz_path)
+                if not math.isfinite(ref_km) or ref_km <= 0.0:
+                    raise ValueError(f"Invalid refractory_load_km={ref_km} in {npz_path}")
+
         resp = np.zeros((len(gene_tuple), len(cytokines)), dtype=np.float64)
         conf = np.ones(len(gene_tuple), dtype=np.float64) if src_conf is not None else None
         for row_i, g_upper in enumerate(src_genes):
@@ -1049,6 +1069,9 @@ class CytoSigPriors:
             immunosupp_scale=sup_scale,
             immunosupp_km=sup_km_val,
             immunosupp_floor=sup_floor_val,
+            refractory_strength=ref_strength,
+            refractory_rate=ref_rate,
+            refractory_load_km=ref_km,
         )
 
     @classmethod
@@ -1193,6 +1216,10 @@ class CytoSigPriors:
             payload["immunosupp_scale"] = np.asarray(float(self.immunosupp_scale), dtype=np.float64)
             payload["immunosupp_km"] = np.asarray(float(self.immunosupp_km), dtype=np.float64)
             payload["immunosupp_floor"] = np.asarray(float(self.immunosupp_floor), dtype=np.float64)
+        if float(self.refractory_strength) > 0.0:
+            payload["refractory_strength"] = np.asarray(float(self.refractory_strength), dtype=np.float64)
+            payload["refractory_rate"] = np.asarray(float(self.refractory_rate), dtype=np.float64)
+            payload["refractory_load_km"] = np.asarray(float(self.refractory_load_km), dtype=np.float64)
         if extra:
             for k, v in extra.items():
                 payload[k] = v
@@ -2330,6 +2357,7 @@ class PairwiseCytoSigOperator:
         aggregated_fast = np.zeros((n_cells, n_genes), dtype=np.float64) if split_fast else None
         raw_loads = np.zeros(n_cells, dtype=np.float64)
         kill_flux = np.zeros(n_cells, dtype=np.float64)
+        recv_syn_load = np.zeros(n_cells, dtype=np.float64)
         for i in range(n_cells):
             for j in range(n_cells):
                 w = float(adjacency[i, j])
@@ -2385,11 +2413,13 @@ class PairwiseCytoSigOperator:
                         raw_loads[i] += w_eff * act_load
                     if w > 0.0 and k_load > 0.0:
                         kill_flux[j] += w * k_load
+                        recv_syn_load[i] += w_eff * k_load
         # Smooth active-signaling indicator (K_att = 1e-3): matches GSE129486 stimulated-vs-unstimulated
         # calibration parity (L -> 1 for any active co-culture, L = 0 when isolated/autocrine) and
         # prevents PermutedSender from gaining a spurious attenuation advantage over real senders.
         loads = raw_loads / (1e-3 + raw_loads)
-        return aggregated, aggregated_fast, loads, kill_flux
+        recv_drive_load = raw_loads + recv_syn_load
+        return aggregated, aggregated_fast, loads, kill_flux, recv_drive_load
 
     def _aggregate_messages_and_loads(
         self,
@@ -2398,7 +2428,7 @@ class PairwiseCytoSigOperator:
         edge_context: EdgeContext | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Compute aggregated incoming drive (N, G) and Hill-saturated signaling load (N,)."""
-        aggregated, _, loads, _ = self._aggregate_messages_components(
+        aggregated, _, loads, _, _ = self._aggregate_messages_components(
             states, adjacency, edge_context=edge_context, split_fast=False
         )
         return aggregated, loads
@@ -2571,6 +2601,7 @@ class PairwiseCytoSigOperator:
         eps: float = 1e-4,
         freeze_basal_load: bool = True,
         gain_scale: float = 1.0,
+        refractory_state: np.ndarray | None = None,
     ) -> dict[str, Any]:
         """Exact coupled Jacobian analysis for a fixed message gain_scale."""
         states = np.asarray(states, dtype=np.float64)
@@ -2620,6 +2651,14 @@ class PairwiseCytoSigOperator:
         dyn_beta = beta > 0.0 and targets is not None and not freeze_basal_load
         alpha = float(self.config.step_scale) * float(gain_scale)
         max_expr = float(self.config.max_expression)
+        ref_str = float(self.priors.refractory_strength)
+        if refractory_state is not None and ref_str > 0.0:
+            u_arr = np.clip(np.asarray(refractory_state, dtype=np.float64), 0.0, 1.0)
+            if u_arr.shape != (n_cells,):
+                raise ValueError(f"Expected refractory_state shape {(n_cells,)}, got {u_arr.shape}")
+            ref_damp_vec = 1.0 / (1.0 + ref_str * (u_arr * u_arr))
+        else:
+            ref_damp_vec = np.ones(n_cells, dtype=np.float64)
 
         base_msg: dict[tuple[int, int], np.ndarray] = {}
         base_load: dict[tuple[int, int], float] = {}
@@ -2652,15 +2691,16 @@ class PairwiseCytoSigOperator:
         base_L = base_raw_load / (1e-3 + base_raw_load)
 
         def _eq_from(i: int, agg_i: np.ndarray, raw_l_i: float) -> np.ndarray:
+            a_i = alpha * float(ref_damp_vec[i])
             if targets is None:
-                return alpha * agg_i
+                return a_i * agg_i
             if dyn_beta:
                 li = raw_l_i / (1e-3 + raw_l_i)
-                val = (1.0 - beta * li) * targets[i, sub_idx] + alpha * agg_i
+                val = (1.0 - beta * li) * targets[i, sub_idx] + a_i * agg_i
             elif beta > 0.0:
-                val = (1.0 - beta * base_L[i]) * targets[i, sub_idx] + alpha * agg_i
+                val = (1.0 - beta * base_L[i]) * targets[i, sub_idx] + a_i * agg_i
             else:
-                val = targets[i, sub_idx] + alpha * agg_i
+                val = targets[i, sub_idx] + a_i * agg_i
             return self._apply_manifold_bounds(val)
 
         base_eq = np.stack([_eq_from(i, base_agg[i], float(base_raw_load[i])) for i in range(n_cells)])
@@ -2784,6 +2824,7 @@ class PairwiseCytoSigOperator:
         eps: float = 1e-4,
         freeze_basal_load: bool = True,
         apply_spectral_cap: bool = True,
+        refractory_state: np.ndarray | None = None,
     ) -> dict[str, Any]:
         """Exact coupled Jacobian analysis over S = L U R U T_tcr U T_tgt U supp(v_syn) U P_comp.
 
@@ -2807,6 +2848,7 @@ class PairwiseCytoSigOperator:
             eps=eps,
             freeze_basal_load=freeze_basal_load,
             gain_scale=1.0,
+            refractory_state=refractory_state,
         )
         raw_rho_off = float(raw["rho_off"])
         cap = self.config.max_step_rho
@@ -2830,6 +2872,7 @@ class PairwiseCytoSigOperator:
             eps=eps,
             freeze_basal_load=freeze_basal_load,
             gain_scale=g_cap,
+            refractory_state=refractory_state,
         )
         # Refine if reducing gain_scale unclipped a previously saturated coordinate
         for _ in range(3):
@@ -2845,6 +2888,7 @@ class PairwiseCytoSigOperator:
                 eps=eps,
                 freeze_basal_load=freeze_basal_load,
                 gain_scale=g_cap,
+                refractory_state=refractory_state,
             )
         capped["raw_rho_off"] = raw_rho_off
         capped["spectral_damping"] = float(g_cap)
@@ -3066,6 +3110,7 @@ class PairwiseCytoSigOperator:
         return_trajectory: bool = False,
         edge_context: EdgeContext | None = None,
         target_replenished: bool | None = None,
+        initial_refractory: np.ndarray | None = None,
     ) -> np.ndarray:
         """Integrate coupled N-cell reciprocal feedback over n_steps sub-steps."""
         if n_steps < 1:
@@ -3081,6 +3126,7 @@ class PairwiseCytoSigOperator:
         replenished = self.config.target_replenished if target_replenished is None else bool(target_replenished)
         use_two_ts = self._use_two_timescale_fast() and self.config.dynamics_mode == "equilibrium_etd"
         use_viability = (not replenished) and float(self.config.viability_kill_rate) > 0.0
+        use_refractory = float(self.priors.refractory_strength) > 0.0 and self.config.dynamics_mode == "equilibrium_etd"
 
         sub_dt = dt / n_steps
         traj = np.empty((n_steps + 1, *cur.shape), dtype=np.float64) if return_trajectory else None
@@ -3094,7 +3140,7 @@ class PairwiseCytoSigOperator:
             _, basal_loads = self._aggregate_messages_and_loads(cur, adjacency, edge_context=edge_context)
 
         # Fast-path: legacy single-timescale replenished rollout is 100% bit-identical to Phase 27
-        if not use_two_ts and not use_viability:
+        if not use_two_ts and not use_viability and not use_refractory:
             for k in range(n_steps):
                 if self.config.dynamics_mode == "equilibrium_etd":
                     cur = self.step(
@@ -3115,7 +3161,7 @@ class PairwiseCytoSigOperator:
                     traj[k + 1] = cur
             return traj if traj is not None else cur
 
-        # Coupled two-timescale ETD and/or single-challenge target-viability decay rollout
+        # Coupled two-timescale ETD, slow refractory adaptation u_i(t) in [0, 1], and/or viability decay
         max_expr = float(self.config.max_expression)
         alpha = float(self.config.step_scale)
         fast_mult = float(self.priors.synapse_fast_rate_mult) if use_two_ts else 1.0
@@ -3123,12 +3169,23 @@ class PairwiseCytoSigOperator:
         viability = np.ones(cur.shape[0], dtype=np.float64)
         x_slow = cur.copy()
         z_fast = np.zeros_like(cur) if use_two_ts else None
+        ref_str = float(self.priors.refractory_strength) if use_refractory else 0.0
+        ref_rate = float(self.priors.refractory_rate) if use_refractory else 0.25
+        ref_km = float(self.priors.refractory_load_km) if use_refractory else 1.0
+        if initial_refractory is not None:
+            u_ref = np.clip(np.asarray(initial_refractory, dtype=np.float64).copy(), 0.0, 1.0)
+            if u_ref.shape != (cur.shape[0],):
+                raise ValueError(f"Expected initial_refractory shape {(cur.shape[0],)}, got {u_ref.shape}")
+        else:
+            u_ref = np.zeros(cur.shape[0], dtype=np.float64)
 
         if self.config.dynamics_mode == "equilibrium_etd":
             decay_s = float(np.exp(-relaxation_rate * sub_dt))
             half_s = float(np.exp(-0.5 * relaxation_rate * sub_dt))
             decay_f = float(np.exp(-relaxation_rate * fast_mult * sub_dt)) if use_two_ts else decay_s
             half_f = float(np.exp(-0.5 * relaxation_rate * fast_mult * sub_dt)) if use_two_ts else half_s
+            decay_u = float(np.exp(-relaxation_rate * ref_rate * sub_dt)) if use_refractory else 1.0
+            half_u = float(np.exp(-0.5 * relaxation_rate * ref_rate * sub_dt)) if use_refractory else 1.0
             att_base = (
                 (1.0 - beta * basal_loads[:, None]) * targets
                 if (beta > 0.0 and basal_loads is not None)
@@ -3139,19 +3196,21 @@ class PairwiseCytoSigOperator:
                     cur, adjacency, edge_context=edge_context, homeostatic_targets=targets
                 )
                 alpha_eff0 = alpha * g_cap0
-                agg_s0, agg_f0, _, kf0 = self._aggregate_messages_components(
+                agg_s0, agg_f0, _, kf0, dload0 = self._aggregate_messages_components(
                     cur,
                     adjacency,
                     edge_context=edge_context,
                     split_fast=use_two_ts,
                     sender_viability=viability if use_viability else None,
                 )
-                eq_s0 = self._apply_manifold_bounds(att_base + alpha_eff0 * agg_s0)
+                ref_damp0 = (1.0 / (1.0 + ref_str * (u_ref * u_ref)))[:, None] if use_refractory else 1.0
+                eq_s0 = self._apply_manifold_bounds(att_base + (alpha_eff0 * ref_damp0) * agg_s0)
                 eq_f0 = (
-                    np.clip(alpha_eff0 * agg_f0, -max_expr, max_expr)
+                    np.clip((alpha_eff0 * ref_damp0) * agg_f0, -max_expr, max_expr)
                     if (use_two_ts and agg_f0 is not None)
                     else None
                 )
+                u_eq0 = (dload0 / (ref_km + dload0)) if use_refractory else None
                 if self.config.integrator == "etd2":
                     xs_mid = half_s * x_slow + (1.0 - half_s) * eq_s0
                     if use_two_ts and z_fast is not None and eq_f0 is not None:
@@ -3164,27 +3223,36 @@ class PairwiseCytoSigOperator:
                         if use_viability
                         else None
                     )
+                    u_mid = (
+                        np.clip(half_u * u_ref + (1.0 - half_u) * u_eq0, 0.0, 1.0)
+                        if (use_refractory and u_eq0 is not None)
+                        else u_ref
+                    )
                     g_capm = self._compute_step_spectral_damping(
                         cur_mid, adjacency, edge_context=edge_context, homeostatic_targets=targets
                     )
                     alpha_effm = alpha * g_capm
-                    agg_sm, agg_fm, _, kfm = self._aggregate_messages_components(
+                    agg_sm, agg_fm, _, kfm, dloadm = self._aggregate_messages_components(
                         cur_mid,
                         adjacency,
                         edge_context=edge_context,
                         split_fast=use_two_ts,
                         sender_viability=v_mid,
                     )
-                    eq_sm = self._apply_manifold_bounds(att_base + alpha_effm * agg_sm)
+                    ref_dampm = (1.0 / (1.0 + ref_str * (u_mid * u_mid)))[:, None] if use_refractory else 1.0
+                    eq_sm = self._apply_manifold_bounds(att_base + (alpha_effm * ref_dampm) * agg_sm)
                     x_slow = self._apply_manifold_bounds(decay_s * x_slow + (1.0 - decay_s) * eq_sm)
                     if use_two_ts and z_fast is not None and agg_fm is not None:
-                        eq_fm = np.clip(alpha_effm * agg_fm, -max_expr, max_expr)
+                        eq_fm = np.clip((alpha_effm * ref_dampm) * agg_fm, -max_expr, max_expr)
                         z_fast = decay_f * z_fast + (1.0 - decay_f) * eq_fm
                         cur = self._apply_manifold_bounds(x_slow + z_fast)
                     else:
                         cur = x_slow
                     if use_viability:
                         viability = viability * np.exp(-relaxation_rate * sub_dt * kill_rate * kfm)
+                    if use_refractory:
+                        u_eqm = dloadm / (ref_km + dloadm)
+                        u_ref = np.clip(decay_u * u_ref + (1.0 - decay_u) * u_eqm, 0.0, 1.0)
                 else:
                     x_slow = self._apply_manifold_bounds(decay_s * x_slow + (1.0 - decay_s) * eq_s0)
                     if use_two_ts and z_fast is not None and eq_f0 is not None:
@@ -3194,6 +3262,8 @@ class PairwiseCytoSigOperator:
                         cur = x_slow
                     if use_viability:
                         viability = viability * np.exp(-relaxation_rate * sub_dt * kill_rate * kf0)
+                    if use_refractory and u_eq0 is not None:
+                        u_ref = np.clip(decay_u * u_ref + (1.0 - decay_u) * u_eq0, 0.0, 1.0)
                 if traj is not None:
                     traj[k + 1] = cur
         else:
@@ -3202,7 +3272,7 @@ class PairwiseCytoSigOperator:
                     decay = float(np.exp(-relaxation_rate * sub_dt))
                     cur = targets + decay * (cur - targets)
                 g_cap0 = self._compute_step_spectral_damping(cur, adjacency, edge_context=edge_context)
-                agg0, _, _, kf0 = self._aggregate_messages_components(
+                agg0, _, _, kf0, _ = self._aggregate_messages_components(
                     cur,
                     adjacency,
                     edge_context=edge_context,

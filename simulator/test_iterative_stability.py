@@ -570,6 +570,58 @@ class IterativeStabilityTest(unittest.TestCase):
                 self.states0, self.adj, n_steps=4, dt=1.0, record_trajectory=True, step_stride=0
             )
 
+    def test_phase33_refractory_peak_and_decay_and_bundle_roundtrip(self) -> None:
+        from dataclasses import replace as dc_replace
+        from simulator.test_twoway_feedback import _make_cfg, _make_twoway_priors, _tcell, _tumor
+        from simulator.pairwise_cytosig import EdgeContext
+
+        priors_no_ref = _make_twoway_priors(syn_scale=3.0, syn_fast_scale=4.0, syn_fast_rate_mult=4.0, chk_scale=0.06)
+        priors_ref = dc_replace(
+            priors_no_ref,
+            refractory_strength=8.0,
+            refractory_rate=0.25,
+            refractory_load_km=0.5,
+        )
+        cfg = _make_cfg(manifold_saturation_mode="smooth")
+        op_nr = PairwiseCytoSigOperator(priors_no_ref, cfg)
+        op_rf = PairwiseCytoSigOperator(priors_ref, cfg)
+
+        st = np.stack([_tcell(pdcd1=1.5), _tumor(cd274=1.5, icam1=1.0)])
+        adj = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
+        ctx = EdgeContext(contact=np.ones((2, 2)), soluble=np.ones((2, 2)), cognate=np.ones((2, 2)))
+
+        # 1. Long-horizon trajectory (0h -> 168h, relaxation_rate = 7.0) shows genuine peak-and-decay on IFNG (idx 9)
+        traj_rf = op_rf.rollout(st, adj, n_steps=28, dt=1.0, homeostatic_targets=st, relaxation_rate=7.0, return_trajectory=True, edge_context=ctx)
+        traj_nr = op_nr.rollout(st, adj, n_steps=28, dt=1.0, homeostatic_targets=st, relaxation_rate=7.0, return_trajectory=True, edge_context=ctx)
+        ifng_rf = traj_rf[:, 0, 9]
+        ifng_nr = traj_nr[:, 0, 9]
+        peak_step = int(np.argmax(ifng_rf))
+        self.assertGreater(peak_step, 0)
+        self.assertLess(peak_step, 28)  # Strict interior peak before 168h
+        self.assertLess(ifng_rf[-1], ifng_rf[peak_step] * 0.85)  # Clear post-peak decay
+        self.assertLess(ifng_rf[-1], ifng_nr[-1])  # Contracts vs monotonic no-refractory baseline
+        # Acute 6h (step 1) preserved (>= 90% of no-refractory acute rise)
+        self.assertGreater(ifng_rf[1] - st[0, 9], 0.90 * (ifng_nr[1] - st[0, 9]))
+
+        # 2. Refractory state strictly damps Jacobian spectral radius (contractive)
+        st_u0 = op_rf.analyze_coupled_stability(st, adj, edge_context=ctx, homeostatic_targets=st, refractory_state=np.array([0.0, 0.0]))
+        st_u1 = op_rf.analyze_coupled_stability(st, adj, edge_context=ctx, homeostatic_targets=st, refractory_state=np.array([0.8, 0.8]))
+        self.assertTrue(st_u1["contractive"])
+        self.assertLessEqual(st_u1["rho_off"], st_u0["rho_off"] + 1e-12)
+
+        # 3. Bundle round-trip preserves refractory parameters
+        with tempfile.TemporaryDirectory() as td:
+            bpath = Path(td) / "p33_bundle.npz"
+            priors_ref.to_bundle(bpath)
+            loaded = CytoSigPriors.from_bundle(priors_ref.genes, bpath)
+            self.assertAlmostEqual(loaded.refractory_strength, 8.0)
+            self.assertAlmostEqual(loaded.refractory_rate, 0.25)
+            self.assertAlmostEqual(loaded.refractory_load_km, 0.5)
+            op_ld = PairwiseCytoSigOperator(loaded, cfg)
+            y1 = op_rf.rollout(st, adj, n_steps=8, dt=1.0, homeostatic_targets=st, relaxation_rate=3.0, edge_context=ctx)
+            y2 = op_ld.rollout(st, adj, n_steps=8, dt=1.0, homeostatic_targets=st, relaxation_rate=3.0, edge_context=ctx)
+            np.testing.assert_allclose(y1, y2, atol=1e-13)
+
 
 if __name__ == "__main__":
     unittest.main()
