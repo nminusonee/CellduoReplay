@@ -9,8 +9,8 @@
 
 ## Current Status
 
-- **Active Phase:** **ROADMAP2.md COMPLETE (Phases 31–34 DONE)** — `CellduoReplay v2.0.0` bundles packaged and verified (`benchmarks/data/v2_bundles/cellduoreplay_v2_{human,mouse}.npz`).
-- **v2.0.0 Summary:**
+- **Active Phase:** **ROADMAP2.md COMPLETE (Phases 31–34 DONE)** — `CellduoReplay v1.0.1` bundles packaged and verified (`benchmarks/data/v2_bundles/cellduoreplay_v2_{human,mouse}.npz`).
+- **v1.0.1 Summary:**
   - Solved all three empirical bottlenecks from Phases 23–30: **(B1)** by-construction step-wise spectral contractivity (`max_step_rho`) + $C^2$ soft-knee manifold bounds (`Phase 31`); **(B2)** externally calibrated primary-CD8 `PD-1 + TGF-β` inhibitory return leg (`checkpoint_scale=0.06, immunosupp_scale=0.06` on `GSE292705`) + unthresholded return ligands (`Phase 32`, prospective win on `GSE254282`); **(B3)** bounded slow refractory/exhaustion state $u_i(t) \in [0, 1]$ (`refractory_strength=1.0, refractory_rate=0.15` via LODO CV on `GSE196463`, `-20.7%` `168h` chronic MAE on `GSE255002`, `Phase 33`).
   - Prospective Modal freeze–reveal artifacts from Phases 29, 30, 32, and 34 are archived in the companion repository `cellduo-replays` (`INDEX.json`).
 - **Last Completed:** **Phase 34 (Gate 34 PASS with in-vivo B16 48h `full_mae_ratio` caveat)** — Pre-registered untouched multi-timepoint two-sided `GSE324375` (mouse B16.F10 ↔ OT-I CD8+ T cells, `0h -> 12h -> 48h`), ran chained multi-step (`k = 1, 2, 4, 8, 16`) Modal Stage-A freeze (`4f9383e`, SHA-256 `c31428a3...`), revealed Stage-B (archived in `cellduo-replays` `9bde90d`), and packaged single-file `cellduoreplay_v2_{human,mouse}.npz` bundles with CLI auto-dispatch.
@@ -107,7 +107,7 @@ Every phase in `ROADMAP2.md` is explicitly designed to eliminate one of these th
   - Sourced & pre-registered untouched `GSE324375` (mouse B16.F10 melanoma ↔ OT-I CD8+ T cells, `0h -> 12h -> 48h`, `10x scRNA-seq + HTO` demultiplexing, both populations sorted at all 3 timepoints + irrelevant-TCR control).
 - [x] **Step 34.2 — Chained Multi-Step Modal Stage-A Freeze → Stage-B Reveal (`cellduo-replays`):**
   - Ran chained multi-step rollouts (`k = 1, 2, 4, 8, 16`) on Modal (`ananimm052`) from `0h` HTOs `A0307–A0309` ONLY (`4f9383e`, SHA-256 `c31428a3...`, `all_contractive=True`, `max_rho_off=0.1196`, `b16_leak=0.000e+00`), revealed `12h` & `48h` Stage-B outcomes, and archived in `cellduo-replays` (`9bde90d`).
-- [x] **Step 34.3 — v2.0.0 Bundle Packaging & Verification:**
+- [x] **Step 34.3 — v1.0.1 Bundle Packaging & Verification:**
   - Added `build_v2_bundle_from_v1()` and `load_v2_operator()` in `cellduoreplay/bundle.py`, wired v2 auto-dispatch into `cellduoreplay/cli.py`, and built/verified `benchmarks/data/v2_bundles/cellduoreplay_v2_{human,mouse}.npz` + `manifest.json`.
 - [x] **Gate 34 (North-Star Gate):**
   1. **Bounded Iterative Error:** Exact convergence across chained `k = 1, 2, 4, 8, 16` steps (`k=8` and `k=16` match to 5 decimals; zero blowup); `TC full_mae_ratio = 0.9924` (`12h`) and `1.0033` (`48h`, both beating `v1`). *(Caveat: in-vivo B16 `48h full_mae_ratio = 1.0294` vs `v1 1.0291`, slightly above `1.02` due to in-vivo TME drift; `12h = 1.0167 <= 1.02`.)*
