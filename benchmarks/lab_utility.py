@@ -586,17 +586,26 @@ def summarize_safety_guardrails(
     """
     if not guardrails:
         raise ValueError("guardrails sequence must be non-empty")
-    if sample_ids is not None and len(sample_ids) != len(guardrails):
-        raise ValueError(
-            f"sample_ids length ({len(sample_ids)}) != guardrails length ({len(guardrails)})"
-        )
-    if not np.isfinite(blowup_tol) or blowup_tol <= 0.0:
+    if isinstance(blowup_tol, bool) or not np.isfinite(blowup_tol) or blowup_tol <= 0.0:
         raise ValueError(f"blowup_tol must be finite and > 0, got {blowup_tol!r}")
+    if sample_ids is not None:
+        if len(sample_ids) != len(guardrails):
+            raise ValueError(
+                f"sample_ids length ({len(sample_ids)}) != guardrails length ({len(guardrails)})"
+            )
+        sid_strs = [str(s) for s in sample_ids]
+        if len(set(sid_strs)) != len(sid_strs):
+            raise ValueError(f"Duplicate sample_ids in summarize_safety_guardrails: {sid_strs}")
+    else:
+        sid_strs = None
 
     ratios: list[float] = []
     t500_deltas: list[float] = []
     exceed_samples: list[str] = []
     n_top500_fail = 0
+    all_non_blowup_ok = True
+    all_other_ok = True
+
     for idx, g in enumerate(guardrails):
         r = float(g["full_mae_ratio"])
         td = float(g["top500_delta_vs_cb"])
@@ -604,15 +613,22 @@ def summarize_safety_guardrails(
             raise ValueError(f"Non-finite safety metric at sample index {idx}")
         ratios.append(r)
         t500_deltas.append(td)
-        sid = str(sample_ids[idx]) if sample_ids is not None else str(idx)
-        if r > blowup_tol + 1e-12:
+        sid = sid_strs[idx] if sid_strs is not None else str(idx)
+        exceeds = r > float(blowup_tol) + 1e-12
+        if exceeds:
             exceed_samples.append(sid)
-        if not bool(g.get("top500_ok", td <= 1e-12)):
+            all_non_blowup_ok = False
+        t500_ok = g.get("top500_ok", td <= 1e-12) is True
+        if not t500_ok:
             n_top500_fail += 1
+        rho_ok = g.get("rho_ok", True) is True
+        leak_ok = g.get("leak_ok", True) is True
+        if not (t500_ok and rho_ok and leak_ok):
+            all_other_ok = False
 
     per_sample_ratios: dict[str, float] | list[float]
-    if sample_ids is not None:
-        per_sample_ratios = {str(sid): r for sid, r in zip(sample_ids, ratios)}
+    if sid_strs is not None:
+        per_sample_ratios = {sid: r for sid, r in zip(sid_strs, ratios)}
     else:
         per_sample_ratios = list(ratios)
 
@@ -627,9 +643,7 @@ def summarize_safety_guardrails(
         "exceed_blowup_samples": exceed_samples,
         "per_sample_full_mae_ratio": per_sample_ratios,
         "n_top500_fail": n_top500_fail,
-        "all_pass": bool(
-            all(bool(g["all_guardrails_pass"]) for g in guardrails) and len(exceed_samples) == 0
-        ),
+        "all_pass": bool(all_other_ok and all_non_blowup_ok),
     }
 
 
@@ -648,18 +662,26 @@ def make_soluble_only_edge_context(
 
     if isinstance(n_cells, bool) or not isinstance(n_cells, int) or n_cells < 1:
         raise ValueError(f"n_cells must be an integer >= 1, got {n_cells!r}")
+    if isinstance(dose, bool) or (isinstance(dose, np.ndarray) and dose.dtype == np.bool_):
+        raise ValueError(f"dose must be numeric, not bool: {dose!r}")
+    if checkpoint_blockade is not None and (
+        isinstance(checkpoint_blockade, bool)
+        or (isinstance(checkpoint_blockade, np.ndarray) and checkpoint_blockade.dtype == np.bool_)
+    ):
+        raise ValueError(f"checkpoint_blockade must be numeric, not bool: {checkpoint_blockade!r}")
+
     shape = (n_cells, n_cells)
     dose_arr = (
         np.full(shape, float(dose), dtype=np.float64)
         if np.ndim(dose) == 0
-        else np.asarray(dose, dtype=np.float64)
+        else np.array(dose, dtype=np.float64, copy=True)
     )
     cb_arr = None
     if checkpoint_blockade is not None:
         cb_arr = (
             np.full(shape, float(checkpoint_blockade), dtype=np.float64)
             if np.ndim(checkpoint_blockade) == 0
-            else np.asarray(checkpoint_blockade, dtype=np.float64)
+            else np.array(checkpoint_blockade, dtype=np.float64, copy=True)
         )
     ctx = EdgeContext(
         contact=np.zeros(shape, dtype=np.float64),
@@ -673,15 +695,19 @@ def make_soluble_only_edge_context(
 
 
 def assert_soluble_only_edge_context(ctx: Any, n_cells: int) -> None:
-    """Fail-closed check that a soluble-only assay `EdgeContext` has contact=0, soluble=1, cognate=1."""
+    """Fail-closed check that a soluble-only assay `EdgeContext` has explicit contact=0, soluble=1, cognate=1."""
+    if ctx is None:
+        raise ValueError("Soluble-only assay EdgeContext must not be None")
+    if isinstance(n_cells, bool) or not isinstance(n_cells, int) or n_cells < 1:
+        raise ValueError(f"n_cells must be an integer >= 1, got {n_cells!r}")
     ctx.validate(n_cells)
     if ctx.contact is None or not np.all(ctx.contact == 0.0):
-        raise ValueError("Soluble-only assay EdgeContext must have contact == 0.0 everywhere")
-    if ctx.soluble is not None and not np.all(ctx.soluble == 1.0):
-        raise ValueError("Soluble-only assay EdgeContext must have soluble == 1.0 everywhere")
-    if ctx.cognate is not None and not np.all(ctx.cognate == 1.0):
+        raise ValueError("Soluble-only assay EdgeContext must have explicit contact == 0.0 everywhere")
+    if ctx.soluble is None or not np.all(ctx.soluble == 1.0):
+        raise ValueError("Soluble-only assay EdgeContext must have explicit soluble == 1.0 everywhere")
+    if ctx.cognate is None or not np.all(ctx.cognate == 1.0):
         raise ValueError(
-            "Soluble-only assay EdgeContext must keep cognate == 1.0 "
+            "Soluble-only assay EdgeContext must have explicit cognate == 1.0 "
             "(setting cognate=0.0 zeroes soluble paracrine signaling)"
         )
 
@@ -706,8 +732,10 @@ def check_rollout_stability_all_horizons(
     (with optional `tau_hours`, default 24.0). Optional per-horizon overrides: `dt`,
     `edge_context`, `target_replenished`, `step_stride`.
     """
+    if isinstance(horizons, (str, bytes)):
+        raise ValueError("horizons must be a mapping or sequence of horizon spec dicts, not str/bytes")
     if isinstance(horizons, Mapping):
-        items = list(horizons.items())
+        items = [(str(k), v) for k, v in horizons.items()]
     else:
         items = [
             (str(spec.get("name", f"horizon_{idx}")), spec)
@@ -716,29 +744,52 @@ def check_rollout_stability_all_horizons(
     if not items:
         raise ValueError("horizons must be non-empty")
 
+    labels = [label for label, _ in items]
+    if len(set(labels)) != len(labels):
+        raise ValueError(f"Duplicate horizon name(s) in horizons: {labels}")
+
     per_horizon: dict[str, dict[str, Any]] = {}
     failed_horizons: list[str] = []
     max_rho_all = -np.inf
     max_real_all = -np.inf
 
     for label, spec in items:
+        if not isinstance(spec, Mapping):
+            raise ValueError(f"Horizon {label!r} spec must be a mapping")
         if "n_steps" not in spec:
             raise ValueError(f"Horizon {label!r} missing required key 'n_steps'")
-        n_steps = int(spec["n_steps"])
-        dt = float(spec.get("dt", 1.0))
+        raw_n_steps = spec["n_steps"]
+        if isinstance(raw_n_steps, bool) or not isinstance(raw_n_steps, int) or raw_n_steps < 1:
+            raise ValueError(f"Horizon {label!r} n_steps must be an integer >= 1, got {raw_n_steps!r}")
+        n_steps = raw_n_steps
+
+        raw_dt = spec.get("dt", 1.0)
+        if isinstance(raw_dt, bool) or not np.isfinite(float(raw_dt)) or float(raw_dt) <= 0.0:
+            raise ValueError(f"Horizon {label!r} dt must be finite and > 0, got {raw_dt!r}")
+        dt = float(raw_dt)
+
         if "relaxation_rate" in spec:
-            rate = float(spec["relaxation_rate"])
+            raw_rate = spec["relaxation_rate"]
+            if isinstance(raw_rate, bool) or not np.isfinite(float(raw_rate)) or float(raw_rate) < 0.0:
+                raise ValueError(f"Horizon {label!r} relaxation_rate must be finite and >= 0, got {raw_rate!r}")
+            rate = float(raw_rate)
         elif "hours" in spec:
-            tau = float(spec.get("tau_hours", 24.0))
-            if tau <= 0.0:
-                raise ValueError(f"Horizon {label!r} tau_hours must be > 0, got {tau!r}")
-            rate = float(spec["hours"]) / tau
+            raw_hours = spec["hours"]
+            raw_tau = spec.get("tau_hours", 24.0)
+            if isinstance(raw_hours, bool) or not np.isfinite(float(raw_hours)) or float(raw_hours) <= 0.0:
+                raise ValueError(f"Horizon {label!r} hours must be finite and > 0, got {raw_hours!r}")
+            if isinstance(raw_tau, bool) or not np.isfinite(float(raw_tau)) or float(raw_tau) <= 0.0:
+                raise ValueError(f"Horizon {label!r} tau_hours must be finite and > 0, got {raw_tau!r}")
+            rate = float(raw_hours) / float(raw_tau)
         else:
             raise ValueError(f"Horizon {label!r} must specify 'relaxation_rate' or 'hours'")
 
         h_ctx = spec.get("edge_context", edge_context)
         h_rep = spec.get("target_replenished", target_replenished)
-        h_stride = int(spec.get("step_stride", step_stride))
+        raw_stride = spec.get("step_stride", step_stride)
+        if isinstance(raw_stride, bool) or not isinstance(raw_stride, int) or raw_stride < 1:
+            raise ValueError(f"Horizon {label!r} step_stride must be an integer >= 1, got {raw_stride!r}")
+        h_stride = raw_stride
 
         st = op.check_rollout_stability(
             states,
@@ -755,6 +806,11 @@ def check_rollout_stability_all_horizons(
         )
         h_rho = float(st["max_rho_off"])
         h_real = float(st["max_real_eig_total"])
+        if not (np.isfinite(h_rho) and np.isfinite(h_real)):
+            raise RuntimeError(
+                f"FAIL-CLOSED: Non-finite stability eigenvalue at horizon {label!r}: "
+                f"max_rho_off={h_rho}, max_real_eig_total={h_real}"
+            )
         h_ok = bool(st["contractive"])
         per_horizon[label] = {
             "n_steps": n_steps,
@@ -772,7 +828,7 @@ def check_rollout_stability_all_horizons(
             failed_horizons.append(label)
 
     summary = {
-        "horizons_checked": [label for label, _ in items],
+        "horizons_checked": labels,
         "per_horizon": per_horizon,
         "max_rho_off": float(max_rho_all),
         "max_real_eig_total": float(max_real_all),

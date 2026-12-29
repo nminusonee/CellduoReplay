@@ -261,7 +261,7 @@ class TestLabUtilityMetrics(unittest.TestCase):
         np.testing.assert_allclose(ctx.soluble, np.ones((2, 2)))
         np.testing.assert_allclose(ctx.cognate, np.ones((2, 2)))
 
-        # Reject cognate=0.0 on soluble-only assays
+        # Reject cognate=0.0 or implicit None fields on soluble-only assays
         bad_ctx = EdgeContext(
             contact=np.zeros((2, 2)),
             soluble=np.ones((2, 2)),
@@ -269,6 +269,8 @@ class TestLabUtilityMetrics(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             assert_soluble_only_edge_context(bad_ctx, 2)
+        with self.assertRaises(ValueError):
+            assert_soluble_only_edge_context(EdgeContext(contact=np.zeros((2, 2))), 2)
 
         # Verify paracrine signaling is preserved while juxtacrine is silenced
         resp = np.zeros((6, 2), dtype=np.float64)
@@ -347,6 +349,21 @@ class TestLabUtilityMetrics(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             check_rollout_stability_all_horizons(op, states, adj, horizons={})
+        with self.assertRaises(ValueError):
+            check_rollout_stability_all_horizons(
+                op,
+                states,
+                adj,
+                horizons=[
+                    {"name": "24h", "n_steps": 4, "hours": 24.0},
+                    {"name": "24h", "n_steps": 4, "hours": 24.0},
+                ],
+            )
+        with self.assertRaises(ValueError):
+            summarize_safety_guardrails(
+                [check_safety_guardrails(np.zeros(10), np.zeros(10), np.ones(10), np.zeros(10))] * 2,
+                sample_ids=["S1", "S1"],
+            )
 
 
 if __name__ == "__main__":

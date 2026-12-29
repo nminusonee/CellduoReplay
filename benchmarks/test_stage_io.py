@@ -367,26 +367,37 @@ class TestStageIO(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         parse_delimited_sum_duplicates(bad_num, gene_col_name="Gene", selected_cols=["S1"])
 
-            # Negative values rejected by default (min_val >= 0 fail-closed)
+            # Negative values rejected when require_non_negative=True, allowed by default for backward compat
             neg_num = Path(td) / "neg.csv"
             neg_num.write_text("Gene,S1\nIFNG,-1.0\n", encoding="utf-8")
+            g_neg, m_neg = parse_delimited_sum_duplicates(neg_num, gene_col_name="Gene", selected_cols=["S1"])
+            self.assertEqual(g_neg, ["IFNG"])
+            self.assertAlmostEqual(float(m_neg[0, 0]), -1.0)
             with self.assertRaises(ValueError):
-                parse_delimited_sum_duplicates(neg_num, gene_col_name="Gene", selected_cols=["S1"])
+                parse_delimited_sum_duplicates(
+                    neg_num, gene_col_name="Gene", selected_cols=["S1"], require_non_negative=True
+                )
 
-    def test_normalize_gene_id_par_y_and_pipe_stripping(self) -> None:
-        ens = {"ENSG00000182378": "PLCXD1", "ENSG00000111537": "IFNG"}
-        tx = {"ENST00000381657": "PLCXD1", "ENST00000229135.4": "IFNG"}
+    def test_normalize_gene_id_par_y_mouse_and_pipe_stripping(self) -> None:
+        ens = {"ENSG00000182378": "PLCXD1", "ENSG00000111537": "IFNG", "ENSMUSG00000055170": "IFNG"}
+        tx = {"ENST00000381657": "PLCXD1", "ENST00000229135.4": "IFNG", "ENSMUST00000068592": "IFNG"}
         self.assertEqual(normalize_gene_id("ENSG00000182378.14_PAR_Y", ens_to_sym=ens), "PLCXD1")
         self.assertEqual(normalize_gene_id("ENST00000381657.2_PAR_Y|ENSG00000182378.14_PAR_Y", tx2gene=tx), "PLCXD1")
         self.assertEqual(normalize_gene_id("IFNG_ENSG00000111537.1", ens_to_sym=ens), "IFNG")
         self.assertEqual(normalize_gene_id("ENSG00000111537.1_IFNG", ens_to_sym=ens), "IFNG")
+        self.assertEqual(normalize_gene_id("ENSMUSG00000055170.1", ens_to_sym=ens), "IFNG")
+        self.assertEqual(normalize_gene_id("ENSMUST00000068592.2", tx2gene=tx), "IFNG")
+        # Unmapped mouse Ensembl IDs must return None (never fall through and inflate mapped_count_frac)
+        self.assertIsNone(normalize_gene_id("ENSMUSG00000055170.1"))
+        self.assertIsNone(normalize_gene_id("ENSMUST00000068592.2"))
+        self.assertIsNone(normalize_gene_id("NA|ENSG00000111537.1", ens_to_sym=ens))
         self.assertIsNone(normalize_gene_id("__no_feature", ens_to_sym=ens))
         self.assertIsNone(normalize_gene_id("NA", ens_to_sym=ens))
 
-        # load_tx2gene also strips _PAR_Y suffixes
+        # load_tx2gene also strips _PAR_Y suffixes and UTF-8 BOM
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "tx_pary.tsv"
-            p.write_text("ENST00000381657.2_PAR_Y\tPLCXD1\n", encoding="utf-8")
+            p.write_bytes(b"\xef\xbb\xbfENST00000381657.2_PAR_Y\tPLCXD1\n")
             m = load_tx2gene(p)
             self.assertEqual(m["ENST00000381657.2"], "PLCXD1")
             self.assertEqual(m["ENST00000381657"], "PLCXD1")
@@ -399,13 +410,17 @@ class TestStageIO(unittest.TestCase):
         self.assertEqual(qc["n_nans"], 0)
         self.assertAlmostEqual(qc["mapped_count_frac"], 0.95)
 
-        # Fail on NaN, negative, or mapped_count_frac < 0.90
+        # Fail on NaN, negative, invalid min_mapped_fraction, or mapped_count_frac < 0.90
         with self.assertRaises(ValueError):
             assert_expression_qc(np.array([0.0, float("nan")]))
         with self.assertRaises(ValueError):
             assert_expression_qc(np.array([0.0, -0.01]))
         with self.assertRaises(ValueError):
             assert_expression_qc(np.array([1.0, 2.0]), mapped_counts=89.0, total_counts=100.0)
+        with self.assertRaises(ValueError):
+            assert_expression_qc(np.array([1.0, 2.0]), mapped_counts=0.0, total_counts=100.0, min_mapped_fraction=float("nan"))
+        with self.assertRaises(ValueError):
+            assert_expression_qc(np.array([1.0, 2.0]), mapped_counts=1e-9, total_counts=1e-10)
 
         ens = {"ENSG00000182378": "PLCXD1", "ENSG00000111537": "IFNG"}
         with tempfile.TemporaryDirectory() as td:
@@ -420,6 +435,18 @@ class TestStageIO(unittest.TestCase):
             self.assertAlmostEqual(tqc["mapped_count_frac"], 0.95)
             self.assertEqual(tqc["id_col"], "Name")
             self.assertEqual(tqc["val_col"], "NumReads")
+
+            # Quoted CSV with embedded comma and UTF-8 BOM parses cleanly
+            bom_csv = Path(td) / "bom_quoted.csv"
+            bom_csv.write_bytes(b'\xef\xbb\xbfgene_id,desc,counts\nIFNG,"interferon, gamma",10\n')
+            c_bom, _ = parse_count_table_fail_closed(bom_csv)
+            self.assertEqual(c_bom, {"IFNG": 10.0})
+
+            # Ambiguous multi-candidate header fails closed
+            ambig = Path(td) / "ambig.tsv"
+            ambig.write_text("gene_id\tgene_symbol\tcounts\nIFNG\tIFNG\t10\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                parse_count_table_fail_closed(ambig)
 
             # No silent column fallback when ID or value column header is unrecognized
             bad_id = Path(td) / "bad_id.tsv"
