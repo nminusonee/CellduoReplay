@@ -176,3 +176,27 @@
 
 
 
+
+
+---
+
+## 16. v1.0.1 Release & Tier-1 Pending GEO Diagnostics (2026-12-29)
+
+- **`CellduoReplay v1.0.1` (`cellduoreplay_v2_{human,mouse}.npz`):** Completed Phases 31–34 (step-wise spectral contractivity `max_step_rho` + $C^2$ soft-knee manifold bounds; `checkpoint_scale=0.06` & `immunosupp_scale=0.06` + `unthresh_return_ligands` calibrated on `GSE292705`; bounded slow refractory state $u_i(t) \in [0, 1]$ with `refractory_strength=1.0, refractory_rate=0.15` calibrated on `GSE196463`, `-20.7%` `168h` MAE on `GSE255002`; chained `k=1..16` convergence on `GSE324375`).
+- **Tier-1 Pending GEO Diagnostics (`cellduo-replays/experiments/tier1_pending_prospective/`):**
+  - `GSE277569` (`n=1` human melanoma PDOTS ↔ B7-H3.CAR-T ± pembrolizumab, `24h`): `v2_full` CD8+ CAR-T `P@20=0.950` (`v1 0.900`, `perm 0.400`), `+pembro` `eff_MAE 0.1257 → 0.1214 [0.06]` (`dir=0.750, sp=+0.254`, `P@20=0.000`), exact `0.0` non-T-cell leak; however, Melanoma `perm` (`0.700`) and `1w` (`0.700`) beat `2w` (`0.650`), and endogenous TILs + `10.7x` target depletion confound `24h`.
+  - `GSE303680` (`n=2` NSCLC PDTFs `48h` `Pembro - Isotype`): Aggregate **FAIL** (`mean eff_MAE 0.4442 → 0.4523`, `dir=0.375`, `sp=-0.0691`); terminally exhausted `BS786` (`ENTPD1=4.43`) degrades `+29%`, motivating exhaustion-gated PD-1 rescue in future versions.
+  - `GSE345409`: **EXCLUDED AT STAGE-A** (mitochondrial-dominated degraded RSEM libraries, `450` non-zero genes in `CD39_med`).
+  - **CellGemma (`google/cellgemma-e4b`, `decoders/parse/`):** Raw LFC sparsity (`rms ~ 0.023–0.032`, `frac > 0.25 <= 0.12%`) and solid-tumor OOD collapse (`MEL P@20 0.650 → 0.250` under `tumor_only_full`) replicate across all human cohorts; `tcell_only_half` (`0.0, 0.5`) remains the safest blend (`L_fb 8.96 → 5.35` on `GSE277569`).
+
+---
+
+## 17. Tier-1 Batch-2 Git-Locked Prospective Sweep (`ca5ab47`, 5 Human GEOs)
+
+- **Git-locked Stage-A (`ca5ab47`) → Stage-B reveal (`cellduo-replays/experiments/tier1_batch2_prospective/`):**
+  - **`GSE270399`** (CD22.CAR-T ± MT-SLP-76, `0h→5h→24h` scRNA-seq): `v2_full` CD8+ `5h P@20=0.800` (`v1 0.775`, `swap 0.275`, `dir=0.900`, `ratio=0.98991`), `24h eff12_MAE 2.170 → 1.294 (-40.4%)`.
+  - **`GSE272300`** (FACS CD8+/CD4+ CS1-CAR-T ± MM1S, `24h`): `v2_full` CD8+ `P@20=0.600` (`eff12_MAE -33.7%`, `ratio=0.98090`), CD4+ `P@20=0.725` (`dir=0.875`, `eff12_MAE -29.6%`).
+  - **`GSE218791`** (CD19/CD72/Empty CAR-T ± SEM B-ALL, `24h`): Cognate `CD19 P@20=0.600`, non-cognate `Empty` stays quiet (`pred=-0.03 vs obs=-0.17`), and `v2_full` beats `v1` on Q3b `ΔΔx` (`CD19-Empty`: `P@20=0.650, dir=0.900, eff12_ddx_MAE 1.244 < v1 1.356 < null 1.482`; `CD72-Empty`: `P@20=0.450 > v1 0.400`).
+  - **`GSE300381`** (CG1.CAR / CG1.ZZ.CAR.LCK + AML, `n=8` pairs, Day 1 & Day 5): **Independent prospective replication of Phase 33 slow refractory state $u_i(t)$** — on Day 1 (`24h`), `v2_full` hits `eff12_MAE=1.164 (-30.3% vs cb)`, `pred=+1.28 vs obs=+1.25`; on Day 5 (`120h`), `v1_baseline` violates the `<= 1.02` safety gate (`ratio=1.03005`, `eff12_MAE=2.008`), whereas `v2_full` restores `ratio=1.01922 <= 1.02` and slashes chronic `eff12_MAE` by **`-23.2%` (`1.542`)**.
+  - **`GSE220729`** (OVCAR5 + CD8+ SN / IFN-γ + TNF-α, `2h/6h/12h/24h`): `ovcar5_non_tcell_leak = 0.0` (`< 1e-12`). Frozen Stage-A mistakenly set `EdgeContext.cognate=0.0`, which zeroes the soluble paracrine channel (`max_pos=0.0`); post-reveal dev diagnostic (`cognate=1.0`, matched `cb_only`) confirmed monotonic soluble kinetics (`SN(1/2) 2h..24h P@20=0.550→0.850→0.900→0.950`, `IFNG+TNF 24h P@20=1.000`, `dir=1.000`) and `2.6–3.0x` `IFNG` vs `TNF` diagonal specificity (`0.900` vs `0.300/0.350`).
+- **Two Benchmark Harness Pitfalls Caught:** (1) Synthetic tumor probes (`make_tumor_probe`) must use a sparse (`0.0`) background rather than a uniform `0.1 * rms_ref` floor, otherwise `p_prb[MHC-I] / rms(p_prb) ≈ 1.0 > 0.25` lets `sender_perm` fire the TCR synapse; (2) for soluble tumor-only cytokine assays, keep `EdgeContext.cognate=1.0` (with `contact=0.0, soluble=1.0`) so paracrine signaling is not zeroed.
