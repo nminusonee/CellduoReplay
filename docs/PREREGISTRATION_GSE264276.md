@@ -52,7 +52,7 @@ All priors were built and calibrated strictly on external data (`CytoSig-expand`
 
 | Artifact | Provenance | SHA-256 Digest |
 | :--- | :--- | :--- |
-| `cytosig_phase12_mouse.npz` | Modal T4 GPU (`ananimm052`) `modal_apps/calibrate_iterative_operator.py` on `CytoSig-expand` + `PROGENy` + `OmniPath` + `JuxtaSig` (Phase 12, 8 ligands, pruned 30-min `EFNA5`, `0.5` single-study confidence) + `GSE129486` (`basal_attenuation=0.017`) + held-out `GSE318807` (`juxtacrine_scale=0.75`) | `e07ea524ac7933f3b53e7ef4f9bed3e9f0730a0a441fad88878ae54c37afe8d4` |
+| `cytosig_phase12_mouse.npz` | Modal T4 GPU `modal_apps/calibrate_iterative_operator.py` on `CytoSig-expand` + `PROGENy` + `OmniPath` + `JuxtaSig` (Phase 12, 8 ligands, pruned 30-min `EFNA5`, `0.5` single-study confidence) + `GSE129486` (`basal_attenuation=0.017`) + held-out `GSE318807` (`juxtacrine_scale=0.75`) | `e07ea524ac7933f3b53e7ef4f9bed3e9f0730a0a441fad88878ae54c37afe8d4` |
 | `omnipath_lr_mouse.tsv` | OmniPath `ligrecextra` (`organisms=10090`) | `3467267f233c06e557a47d9e7051b261b8fe74bd2e8de07c3f5fdb5c75e6fd5c` |
 | `GSE264276_Count_QC-raw-count_tab.txt.gz` | NCBI GEO `GSE264276` raw Kallisto `GRCm39` counts (`35,667` rows -> `35,624` unique `gene_name` symbols via exact count summation of 40 duplicate symbols) | `84a15a2969982d767cc4bb7f6ba39eca6da396a504f2e43a9891395e81ad6681` |
 

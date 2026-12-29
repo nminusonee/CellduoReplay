@@ -24,3 +24,4 @@ benchmarks/phase34_frozen/*.npz
 benchmarks/pending_tier1_batch2_frozen/*.npz
 benchmarks/cellgemma_caches/
 ROADMAP.md
+AGENTS.md

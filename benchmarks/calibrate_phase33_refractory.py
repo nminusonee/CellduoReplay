@@ -2,7 +2,7 @@
 
 Study: GSE196463 (3 healthy human T-cell donors x continuous CD19xCD3 stimulation with ALL targets
 at day 0, day 7 [168h], day 14 [336h], day 21 [504h]; FACS-sorted CD3+ T cells, RSEM TPM).
-Registered as CALIBRATION_OPENED in ROADMAP2.md.
+Registered as CALIBRATION_OPENED in the Opened-Study Burn Table.
 
 Calibrates `(refractory_strength, refractory_rate)` under strict Leave-One-Donor-Out (LODO) CV,
 minimax full-panel MAE ratio <= 1.02, and acute 24h effector retention >= 85%.

@@ -3,7 +3,7 @@ TGF-beta (`immunosupp_scale`) brakes on primary human CD8+ TILs (GSE292705).
 
 Study: GSE292705 (5 primary GBM patients x 4 ex vivo arms: control, galunisertib [TGFBR1i],
 aPD1 [anti-PD-1], combi [galunisertib + aPD-1]; FACS-sorted CD8+ TILs, bulk RNA-seq).
-Registered as CALIBRATION_OPENED in ROADMAP2.md (never used as a prospective holdout).
+Registered as CALIBRATION_OPENED in the Opened-Study Burn Table (never used as a prospective holdout).
 
 Calibration protocol (strict fail-closed + Leave-One-Patient-Out CV):
   - `checkpoint_scale`: calibrated on paired `aPD1 - control` rescue deltas across 5 patients.

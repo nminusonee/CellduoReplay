@@ -1,4 +1,4 @@
-"""Modal GPU (ananimm052) trainer for a strictly zero-leakage CytoSig + PROGENy + OmniPath
+"""Modal GPU trainer for a strictly zero-leakage CytoSig + PROGENy + OmniPath
 graph-propagated cytokine response operator.
 
 Trains ONLY on external public priors (CytoSig centroids, PROGENy pathway footprints,

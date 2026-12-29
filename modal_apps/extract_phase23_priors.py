@@ -7,9 +7,9 @@ Extracts two species-native (mouse & human) compact (L, C) ligand-induction prio
     MD5-verified, restricted to canonical ligands L x CytoSig cytokines C, with pre-registered
     zero-fit sign-gating (OmniPath Sig->GRN sign -> Cytokine Dictionary sign -> +1.0 fallback).
 
-Usage (Modal profile ananimm052):
+Usage (set MODAL_PROFILE to your Modal workspace):
     Remove-Item Env:MODAL_TOKEN_ID, Env:MODAL_TOKEN_SECRET -ErrorAction SilentlyContinue
-    $env:MODAL_PROFILE = 'ananimm052'
+    $env:MODAL_PROFILE = '<your-modal-profile>'
     modal run modal_apps/extract_phase23_priors.py `
       --mouse-npz <path/to/neural_response_phase16_mouse.npz> `
       --human-npz <path/to/neural_response_phase16_human.npz> `

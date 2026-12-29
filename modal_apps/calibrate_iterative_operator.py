@@ -1,4 +1,4 @@
-"""Modal GPU (ananimm052) zero-leakage calibration for iterative two-way cell-to-cell rollout.
+"""Modal GPU zero-leakage calibration for iterative two-way cell-to-cell rollout.
 
 Strictly zero-leakage (never touches GSE264477, GSE168405, or GSE359667):
   1. Pre-GPU CPU function (cached on Modal Volume with retries) resolves GSE129486 Ensembl IDs

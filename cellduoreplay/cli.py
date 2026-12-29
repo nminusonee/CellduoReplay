@@ -1,14 +1,15 @@
-"""CellduoReplay v1 CLI: idempotent prior fetching and paired co-culture triage.
+"""Cellduo Replay CLI (v1.0.1): idempotent prior fetching and paired co-culture triage.
 
 Commands:
   - ``cellduoreplay fetch-priors``: idempotently download OmniPath L-R and PROGENy priors
     (with retry/backoff, SHA-256 verification, and atomic file replacement) and optionally
     assemble a single-file ``cellduoreplay_v1_{human,mouse}.npz`` bundle.
-  - ``cellduoreplay triage``: load a single-file v1 prior bundle and paired effector/target
-    baseline expression profiles, run coupled ``two_way``, ``one_way``, and ``cb_only``
-    rollouts, and report Q1 ranked induced/repressed genes, Q2 14-pathway PROGENy +
-    12-gene TCR effector attributions, optional Q3 Delta-Delta-x contrasts, and
-    gating / true coupled stability diagnostics.
+  - ``cellduoreplay triage``: load a single-file prior bundle (``v2`` recommended in v1.0.1;
+    ``v1`` supported for backward compatibility) and paired effector/target baseline
+    expression profiles, run coupled ``two_way``, ``one_way``, and ``cb_only`` rollouts,
+    and report Q1 ranked induced/repressed genes, Q2 14-pathway PROGENy + 12-gene TCR
+    effector attributions, optional Q3 Delta-Delta-x contrasts, and gating / true coupled
+    stability diagnostics.
 """
 from __future__ import annotations
 
@@ -757,7 +758,7 @@ def _cmd_triage(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="cellduoreplay",
-        description="CellduoReplay v1: Contractive immune-target co-culture simulator & triage CLI.",
+        description="Cellduo Replay (v1.0.1): Contractive immune-target co-culture simulator & triage CLI.",
     )
     sub = ap.add_subparsers(dest="command", required=True)
 
@@ -789,9 +790,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_tri = sub.add_parser(
         "triage",
-        help="Run paired two-way / one-way / cb_only co-culture triage from a single-file v1 bundle.",
+        help="Run paired two-way / one-way / cb_only co-culture triage from a single-file prior bundle (v2 or v1).",
     )
-    p_tri.add_argument("--bundle", type=Path, required=True, help="Path to cellduoreplay_v1_{human,mouse}.npz")
+    p_tri.add_argument(
+        "--bundle",
+        type=Path,
+        required=True,
+        help="Path to cellduoreplay_v2_{human,mouse}.npz (or v1 bundle)",
+    )
     p_tri.add_argument("--effector-csv", type=Path, required=True)
     p_tri.add_argument("--target-csv", type=Path, required=True)
     p_tri.add_argument("--effector-col", type=str, default=None)

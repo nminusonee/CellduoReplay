@@ -53,7 +53,7 @@ DEFAULT_STUDIES: tuple[str, ...] = (
 )
 DEFAULT_OUT_DIR = REPO_ROOT / "benchmarks" / "data" / "external_coculture_phase18"
 DEFAULT_MODAL_VOLUME = "cell-replay-phase18-data"
-DEFAULT_MODAL_PROFILE = "ananimm052"
+DEFAULT_MODAL_PROFILE = os.environ.get("MODAL_PROFILE", "")
 
 # Optional read-only local caches via environment variables (used if present, else fetched from GEO)
 KNOWN_GSE228094_CACHE = Path(

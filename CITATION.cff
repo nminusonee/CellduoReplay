@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "Cellduo Replay"
+message: "If you use Cellduo Replay in your research, please cite it using the metadata below."
+type: software
+authors:
+  - family-names: "Valatka"
+    given-names: "George"
+    affiliation: "University of Warwick"
+version: "1.0.1"
+date-released: "2026-12-29"
+license: MIT
+repository-code: "https://github.com/nminusonee/CellduoReplay"
+keywords:
+  - single-cell
+  - systems-biology
+  - tumor-microenvironment
+  - immunotherapy
+  - dynamical-systems
+  - cell-cell-communication

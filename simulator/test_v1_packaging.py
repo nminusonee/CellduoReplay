@@ -114,7 +114,7 @@ def _write_synthetic_v1_sources(tmp: Path) -> dict[str, Path]:
 
 class TestV1Packaging(unittest.TestCase):
     def test_public_version_export(self) -> None:
-        self.assertEqual(__version__, "1.0.0")
+        self.assertEqual(__version__, "1.0.1")
 
     def test_spatial_adjacency_kdtree_matches_dense_above_512(self) -> None:
         rng = np.random.default_rng(42)

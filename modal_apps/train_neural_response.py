@@ -17,9 +17,9 @@ Strictly zero-leakage (never accesses GSE264477, GSE168405, GSE359667, or GSE264
      - Nested cross-lineage validation (train / inner-cal / outer-confirm) + unclipped
        d_rms OOD gate (neural_ood_d0, neural_ood_sigma) + fail-closed fallback (scale=0.0).
 
-Usage (on Modal profile ananimm052):
+Usage (set MODAL_PROFILE to your Modal workspace):
     Remove-Item Env:MODAL_TOKEN_ID, Env:MODAL_TOKEN_SECRET -ErrorAction SilentlyContinue
-    $env:MODAL_PROFILE = 'ananimm052'
+    $env:MODAL_PROFILE = '<your-modal-profile>'
     modal run modal_apps/train_neural_response.py `
       --base-mouse-npz <path/to/cytosig_phase12_mouse.npz> `
       --base-human-npz <path/to/cytosig_phase12_human.npz> `

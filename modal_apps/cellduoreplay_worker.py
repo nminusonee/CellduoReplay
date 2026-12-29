@@ -1,6 +1,6 @@
 """Modal GPU worker for zero-shot paired SpatialFormer cell-to-cell interaction inference.
 
-Targets Modal workspace `ananimm052`. Uses SpatialFormer (`pair_input_checkpoint_5k`,
+Targets the configured Modal workspace (`MODAL_PROFILE`). Uses SpatialFormer (`pair_input_checkpoint_5k`,
 pretrained on 700M spatially co-localized cell pairs) to compute heterotypic-minus-autocrine
 pairwise transcriptional drive for any pair of cell states (receiver, sender):
     delta_logp(j -> i) = mean_pos(log_softmax(MLM(x_i | x_j))) - mean_pos(log_softmax(MLM(x_i | x_i)))
@@ -9,7 +9,7 @@ Strictly zero-leakage: only receives t=0 initial profiles and public design meta
 
 Usage (PowerShell):
     Remove-Item Env:MODAL_TOKEN_ID, Env:MODAL_TOKEN_SECRET -ErrorAction SilentlyContinue
-    $env:MODAL_PROFILE = 'ananimm052'
+    $env:MODAL_PROFILE = '<your-modal-profile>'
     modal run modal_apps/cellduoreplay_worker.py --study GSE168405 --data-dir <dir> --output <score.tsv>
 """
 from __future__ import annotations

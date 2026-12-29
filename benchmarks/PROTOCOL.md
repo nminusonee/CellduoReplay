@@ -36,8 +36,7 @@ thresholds require independent reproducibility estimates.
 ## Reproduction
 
 Use Python 3.12+ and Linux Bubblewrap with the system Python under /usr.
-After the import steps in [the replay notes](../docs/AUDIT_AND_REPLAY.md),
-run from the repository root. The freeze process sees the system runtime,
+Run from the repository root after preparing the initial and outcome TSV inputs. The freeze process sees the system runtime,
 three scripts, the sample sheet and the initial matrix. The full design includes
 sample counts, which the numerical controls ignore. Strip outcome-derived
 metadata before exposing a design to learned models.
