@@ -132,8 +132,57 @@ def fetch_with_retry(
         part.unlink(missing_ok=True)
 
 
+def normalize_gene_id(
+    raw_id: str,
+    *,
+    ens_to_sym: Mapping[str, str] | None = None,
+    tx2gene: Mapping[str, str] | None = None,
+) -> str | None:
+    """Normalize a raw gene/transcript identifier with GENCODE `_PAR_Y` and pipe stripping.
+
+    Handles GENCODE pipe-delimited headers (`ENST...|ENSG...|...`), `_PAR_Y` pseudoautosomal
+    suffixes (`ENSG00000182378.14_PAR_Y`), `SYMBOL_ENSG...` / `ENSG..._SYMBOL` hybrids, and
+    Ensembl gene (`ENSG*`) or transcript (`ENST*`) lookups via `ens_to_sym` / `tx2gene`.
+    """
+    s = str(raw_id).strip().strip('"').strip("'").upper()
+    if not s or s.startswith("__") or s in ("NA", "NAN", "NONE"):
+        return None
+    if "|" in s:
+        s = s.split("|", 1)[0].strip()
+        if not s:
+            return None
+    if s.endswith("_PAR_Y"):
+        s = s[:-6]
+    if "_ENSG" in s:
+        left = s.split("_ENSG", 1)[0].strip()
+        if left and not left.startswith("ENSG"):
+            return left
+        right = "ENSG" + s.split("_ENSG", 1)[1].split(".", 1)[0]
+        return ens_to_sym.get(right) if ens_to_sym is not None else None
+    if s.startswith("ENSG") and "_" in s:
+        parts = s.split("_", 1)
+        if parts[1] and not parts[1].startswith("ENSG") and parts[1] != "PAR_Y":
+            return parts[1]
+        base = parts[0].split(".", 1)[0]
+        if ens_to_sym is None:
+            return None
+        return ens_to_sym.get(parts[0]) or ens_to_sym.get(base)
+    if s.startswith("ENSG"):
+        if ens_to_sym is None:
+            return None
+        return ens_to_sym.get(s) or ens_to_sym.get(s.split(".", 1)[0])
+    if s.startswith("ENST"):
+        if tx2gene is None:
+            return None
+        return tx2gene.get(s) or tx2gene.get(s.split(".", 1)[0])
+    return s
+
+
 def load_tx2gene(path: Path) -> dict[str, str]:
-    """Load transcript-to-gene map indexing both versioned (`ENST*.ver`) and stripped (`ENST*`) keys."""
+    """Load transcript-to-gene map indexing both versioned (`ENST*.ver`) and stripped (`ENST*`) keys.
+
+    Strips GENCODE `_PAR_Y` suffixes before indexing so pseudoautosomal transcripts map cleanly.
+    """
     p = Path(path)
     opener = gzip.open if p.suffix.lower() == ".gz" else Path.open
     pairs: list[tuple[str, str]] = []
@@ -146,6 +195,8 @@ def load_tx2gene(path: Path) -> dict[str, str]:
             if len(parts) < 2:
                 continue
             tx = parts[0].strip().strip('"').upper()
+            if tx.endswith("_PAR_Y"):
+                tx = tx[:-6]
             gene = parts[1].strip().strip('"').upper()
             if not tx or not gene or gene in ("NA", "-", "NAN"):
                 continue
@@ -168,6 +219,171 @@ def load_tx2gene(path: Path) -> dict[str, str]:
             mapping[stripped] = gene
 
     return mapping
+
+
+def assert_expression_qc(
+    values: np.ndarray,
+    *,
+    mapped_counts: float | None = None,
+    total_counts: float | None = None,
+    min_mapped_fraction: float = 0.90,
+    require_non_negative: bool = True,
+    name: str = "expression",
+) -> dict[str, Any]:
+    """Fail-closed expression QC: `n_nans == 0`, `min_val >= 0`, `mapped_count_frac >= 0.90`."""
+    arr = np.asarray(values, dtype=np.float64)
+    if arr.size == 0:
+        raise ValueError(f"QC FAIL ({name}): empty expression array")
+
+    n_nans = int(np.isnan(arr).sum())
+    n_inf = int(np.isinf(arr).sum())
+    if n_nans != 0:
+        raise ValueError(f"QC FAIL ({name}): n_nans={n_nans} (required == 0)")
+    if n_inf != 0:
+        raise ValueError(f"QC FAIL ({name}): n_inf={n_inf} (required == 0)")
+
+    min_val = float(np.min(arr))
+    max_val = float(np.max(arr))
+    if require_non_negative and min_val < 0.0:
+        raise ValueError(f"QC FAIL ({name}): min_val={min_val:.6g} < 0.0")
+
+    mapped_frac: float | None = None
+    if (mapped_counts is None) != (total_counts is None):
+        raise ValueError(f"QC FAIL ({name}): supply both mapped_counts and total_counts, or neither")
+    if mapped_counts is not None and total_counts is not None:
+        if not math.isfinite(mapped_counts) or mapped_counts < 0.0:
+            raise ValueError(f"QC FAIL ({name}): mapped_counts={mapped_counts!r} must be finite and >= 0")
+        if not math.isfinite(total_counts) or total_counts <= 0.0:
+            raise ValueError(f"QC FAIL ({name}): total_counts={total_counts!r} must be finite and > 0")
+        if mapped_counts > total_counts + 1e-9:
+            raise ValueError(
+                f"QC FAIL ({name}): mapped_counts={mapped_counts} > total_counts={total_counts}"
+            )
+        mapped_frac = float(mapped_counts) / float(total_counts)
+        if mapped_frac < float(min_mapped_fraction):
+            raise ValueError(
+                f"QC FAIL ({name}): mapped_count_frac={mapped_frac:.4f} < {min_mapped_fraction:.4f}"
+            )
+
+    return {
+        "n_nans": n_nans,
+        "n_inf": n_inf,
+        "min_val": min_val,
+        "max_val": max_val,
+        "mapped_count_frac": mapped_frac,
+        "qc_pass": True,
+    }
+
+
+def parse_count_table_fail_closed(
+    path: Path,
+    *,
+    id_col_candidates: Sequence[str] = ("gene_id", "name", "gene", "gene_symbol", "symbol", "target_id"),
+    val_col_candidates: Sequence[str] = ("expected_count", "numreads", "counts", "count", "est_counts", "read_count"),
+    ens_to_sym: Mapping[str, str] | None = None,
+    tx2gene: Mapping[str, str] | None = None,
+    min_mapped_fraction: float = 0.90,
+    delimiter: str | None = None,
+    compressed: bool | None = None,
+) -> tuple[dict[str, float], dict[str, Any]]:
+    """Fail-closed single-sample count table parser with zero silent column fallbacks.
+
+    Requires BOTH the identifier column and the value column to match explicit header candidates
+    unambiguously (never silently falls back to column 0 or another index), strips `_PAR_Y` via
+    `normalize_gene_id`, sums duplicate mapped symbols, and enforces fail-closed QC assertions
+    (`n_nans == 0`, `min_val >= 0`, `mapped_count_frac >= min_mapped_fraction`).
+    """
+    p = Path(path)
+    use_gzip = (p.suffix.lower() == ".gz") if compressed is None else bool(compressed)
+    opener = gzip.open if use_gzip else Path.open
+
+    with opener(p, "rt", encoding="utf-8", errors="replace", newline="") as fh:
+        header_line = fh.readline()
+        if not header_line or not header_line.strip():
+            raise ValueError(f"Empty or missing header in {p}")
+        if delimiter is None:
+            delim = "\t" if "\t" in header_line else ","
+        else:
+            delim = delimiter
+        header = [c.strip().strip('"').strip("'") for c in header_line.rstrip("\r\n").split(delim)]
+        hl = [c.lower() for c in header]
+
+        def _resolve_required_col(candidates: Sequence[str], kind: str) -> int:
+            cand_lower = [c.strip().lower() for c in candidates]
+            for cand in cand_lower:
+                matches = [i for i, col in enumerate(hl) if col == cand]
+                if len(matches) == 1:
+                    return matches[0]
+                if len(matches) > 1:
+                    raise ValueError(
+                        f"Ambiguous {kind} column {cand!r} appears {len(matches)} times in {p.name}: {header}"
+                    )
+            raise ValueError(
+                f"No matching {kind} column in {p.name} (no silent fallback allowed). "
+                f"Expected one of {list(candidates)}, got header {header}"
+            )
+
+        id_col = _resolve_required_col(id_col_candidates, "ID")
+        val_col = _resolve_required_col(val_col_candidates, "count/value")
+        if id_col == val_col:
+            raise ValueError(f"ID column and value column resolved to the same index {id_col} in {p.name}")
+        expected_ncols = len(header)
+
+        acc: dict[str, float] = {}
+        raw_vals: list[float] = []
+        total_counts = 0.0
+        mapped_counts = 0.0
+        n_rows = 0
+        n_unmapped_rows = 0
+
+        for line_no, line in enumerate(fh, start=2):
+            if not line.strip():
+                continue
+            parts = line.rstrip("\r\n").split(delim)
+            if len(parts) != expected_ncols:
+                raise ValueError(
+                    f"Column count mismatch in {p.name} line {line_no}: "
+                    f"expected {expected_ncols}, got {len(parts)}"
+                )
+            raw_val_str = parts[val_col].strip().strip('"').strip("'")
+            try:
+                val = float(raw_val_str)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Non-numeric value {raw_val_str!r} in {p.name} line {line_no}"
+                ) from exc
+            if not math.isfinite(val):
+                raise ValueError(f"Non-finite value {raw_val_str!r} in {p.name} line {line_no}")
+            if val < 0.0:
+                raise ValueError(f"Negative count value {val} in {p.name} line {line_no}")
+
+            n_rows += 1
+            raw_vals.append(val)
+            total_counts += val
+            sym = normalize_gene_id(parts[id_col], ens_to_sym=ens_to_sym, tx2gene=tx2gene)
+            if sym:
+                acc[sym] = acc.get(sym, 0.0) + val
+                mapped_counts += val
+            else:
+                n_unmapped_rows += 1
+
+    if n_rows == 0:
+        raise ValueError(f"No data rows found in {p}")
+
+    qc = assert_expression_qc(
+        np.asarray(raw_vals, dtype=np.float64),
+        mapped_counts=mapped_counts,
+        total_counts=total_counts,
+        min_mapped_fraction=min_mapped_fraction,
+        require_non_negative=True,
+        name=p.name,
+    )
+    qc["n_rows"] = n_rows
+    qc["n_mapped_genes"] = len(acc)
+    qc["n_unmapped_rows"] = n_unmapped_rows
+    qc["id_col"] = header[id_col]
+    qc["val_col"] = header[val_col]
+    return acc, qc
 
 
 def validate_tx2gene_mapping(
@@ -356,6 +572,7 @@ def parse_delimited_sum_duplicates(
     selected_cols: Sequence[str],
     delimiter: str = ",",
     compressed: bool | None = None,
+    require_non_negative: bool = True,
 ) -> tuple[list[str], np.ndarray]:
     """Parse delimited expression table with exact column whitelist and duplicate-row summation.
 
@@ -429,6 +646,8 @@ def parse_delimited_sum_duplicates(
                     f"Column count mismatch: expected {expected_ncols}, got {len(row)}"
                 )
             gene = row[gene_col].strip().upper()
+            if gene.endswith("_PAR_Y"):
+                gene = gene[:-6]
             if not gene:
                 raise ValueError("Empty gene identifier in data row")
             vals = np.empty(n_sel, dtype=np.float64)
@@ -437,6 +656,8 @@ def parse_delimited_sum_duplicates(
                 val = float(raw_val)
                 if not math.isfinite(val):
                     raise ValueError(f"Non-finite value {raw_val!r} for gene {gene!r}")
+                if require_non_negative and val < 0.0:
+                    raise ValueError(f"Negative value {val} for gene {gene!r} (require_non_negative=True)")
                 vals[pos] = val
             if gene in gene_sums:
                 gene_sums[gene] += vals

@@ -9,14 +9,18 @@ import numpy as np
 
 from benchmarks.lab_utility import (
     TCELL_EFFECTOR_GENES,
+    assert_soluble_only_edge_context,
+    check_rollout_stability_all_horizons,
     check_safety_guardrails,
     compute_signal_delta,
     load_progeny,
+    make_soluble_only_edge_context,
     score_q1,
     score_q2,
     score_q3a_ranking,
     score_q3b_ddx,
     score_q4_feedback_lift,
+    summarize_safety_guardrails,
 )
 
 
@@ -242,6 +246,107 @@ class TestLabUtilityMetrics(unittest.TestCase):
             )
             pw2 = load_progeny(p_wide, top_n=2)
             self.assertEqual(pw2, {"JAK-STAT": {"STAT1": 3.5, "IRF1": 2.1}})
+
+    def test_soluble_only_edge_context_keeps_cognate_one_and_preserves_paracrine(self) -> None:
+        from simulator.pairwise_cytosig import (
+            CytoSigPriors,
+            EdgeContext,
+            PairwiseCytoSigConfig,
+            PairwiseCytoSigOperator,
+        )
+
+        ctx = make_soluble_only_edge_context(2)
+        assert_soluble_only_edge_context(ctx, 2)
+        np.testing.assert_allclose(ctx.contact, np.zeros((2, 2)))
+        np.testing.assert_allclose(ctx.soluble, np.ones((2, 2)))
+        np.testing.assert_allclose(ctx.cognate, np.ones((2, 2)))
+
+        # Reject cognate=0.0 on soluble-only assays
+        bad_ctx = EdgeContext(
+            contact=np.zeros((2, 2)),
+            soluble=np.ones((2, 2)),
+            cognate=np.zeros((2, 2)),
+        )
+        with self.assertRaises(ValueError):
+            assert_soluble_only_edge_context(bad_ctx, 2)
+
+        # Verify paracrine signaling is preserved while juxtacrine is silenced
+        resp = np.zeros((6, 2), dtype=np.float64)
+        resp[4, 0] = 2.0
+        resp[5, 1] = 2.0
+        priors = CytoSigPriors(
+            genes=("LIG_P", "REC_P", "LIG_J", "REC_J", "TGT_P", "TGT_J"),
+            cytokines=("PARA_C", "JUXT_C"),
+            response_matrix=resp,
+            cytokine_lr_edges=(((0, 1),), ((2, 3),)),
+            is_juxtacrine=np.array([False, True], dtype=bool),
+            juxtacrine_scale=1.0,
+            basal_attenuation=0.017,
+        )
+        op = PairwiseCytoSigOperator(
+            priors, PairwiseCytoSigConfig(dynamics_mode="equilibrium_etd", step_scale=0.5, response_threshold=0.0)
+        )
+        states = np.array([[0.0, 2.0, 0.0, 2.0, 1.0, 1.0], [2.0, 0.0, 2.0, 0.0, 1.0, 1.0]])
+        adj = np.array([[0.0, 1.0], [0.0, 0.0]])
+        msg = op.aggregate_messages(states, adj, edge_context=ctx)[0]
+        self.assertGreater(msg[4], 0.0)
+        self.assertEqual(msg[5], 0.0)
+
+    def test_summarize_safety_guardrails_reports_per_sample_exceed_count(self) -> None:
+        own = np.zeros(100)
+        obs = np.ones(100)
+        cb = np.zeros(100)
+        g_ok = check_safety_guardrails(np.full(100, 0.05), cb, obs, own)  # ratio 0.95
+        g_bad = check_safety_guardrails(np.full(100, -0.05), cb, obs, own)  # ratio 1.05 > 1.02
+
+        # Cohort mean ratio is 1.00 (<= 1.02), yet 1/2 samples exceeds 1.02 -> must report count=1 and all_pass=False
+        summary = summarize_safety_guardrails([g_ok, g_bad], sample_ids=["S1", "S2"])
+        self.assertAlmostEqual(summary["full_mae_ratio"], 1.00, places=6)
+        self.assertEqual(summary["n_exceed_blowup_tol"], 1)
+        self.assertEqual(summary["exceed_blowup_samples"], ["S2"])
+        self.assertAlmostEqual(summary["per_sample_full_mae_ratio"]["S2"], 1.05, places=6)
+        self.assertAlmostEqual(summary["max_full_mae_ratio"], 1.05, places=6)
+        self.assertFalse(summary["all_pass"])
+
+    def test_check_rollout_stability_all_horizons(self) -> None:
+        from simulator.pairwise_cytosig import (
+            CytoSigPriors,
+            PairwiseCytoSigConfig,
+            PairwiseCytoSigOperator,
+        )
+
+        resp = np.zeros((4, 1), dtype=np.float64)
+        resp[2, 0] = 0.5
+        priors = CytoSigPriors(
+            genes=("LIG", "REC", "TGT", "CTRL"),
+            cytokines=("C1",),
+            response_matrix=resp,
+            cytokine_lr_edges=(((0, 1),),),
+            basal_attenuation=0.017,
+        )
+        op = PairwiseCytoSigOperator(
+            priors, PairwiseCytoSigConfig(dynamics_mode="equilibrium_etd", step_scale=0.25, response_threshold=0.0)
+        )
+        states = np.array([[0.0, 2.0, 1.0, 1.0], [2.0, 0.0, 1.0, 1.0]], dtype=np.float64)
+        adj = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
+
+        res = check_rollout_stability_all_horizons(
+            op,
+            states,
+            adj,
+            horizons={
+                "24h": {"n_steps": 4, "hours": 24.0},
+                "120h": {"n_steps": 8, "hours": 120.0},
+            },
+        )
+        self.assertEqual(res["horizons_checked"], ["24h", "120h"])
+        self.assertTrue(res["all_contractive"])
+        self.assertEqual(res["failed_horizons"], [])
+        self.assertEqual(len(res["per_horizon"]["120h"]["step_indices"]), 9)
+        self.assertLess(res["max_rho_off"], 1.0)
+
+        with self.assertRaises(ValueError):
+            check_rollout_stability_all_horizons(op, states, adj, horizons={})
 
 
 if __name__ == "__main__":

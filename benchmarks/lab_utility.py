@@ -574,6 +574,219 @@ def check_safety_guardrails(
     }
 
 
+def summarize_safety_guardrails(
+    guardrails: Sequence[Mapping[str, Any]],
+    *,
+    sample_ids: Sequence[str] | None = None,
+    blowup_tol: float = 1.02,
+) -> dict[str, Any]:
+    """Summarize per-sample safety guardrails including exact `> blowup_tol` (`> 1.02`) counts.
+
+    Prevents cohort means from hiding per-sample blowup violations.
+    """
+    if not guardrails:
+        raise ValueError("guardrails sequence must be non-empty")
+    if sample_ids is not None and len(sample_ids) != len(guardrails):
+        raise ValueError(
+            f"sample_ids length ({len(sample_ids)}) != guardrails length ({len(guardrails)})"
+        )
+    if not np.isfinite(blowup_tol) or blowup_tol <= 0.0:
+        raise ValueError(f"blowup_tol must be finite and > 0, got {blowup_tol!r}")
+
+    ratios: list[float] = []
+    t500_deltas: list[float] = []
+    exceed_samples: list[str] = []
+    n_top500_fail = 0
+    for idx, g in enumerate(guardrails):
+        r = float(g["full_mae_ratio"])
+        td = float(g["top500_delta_vs_cb"])
+        if not (np.isfinite(r) and np.isfinite(td)):
+            raise ValueError(f"Non-finite safety metric at sample index {idx}")
+        ratios.append(r)
+        t500_deltas.append(td)
+        sid = str(sample_ids[idx]) if sample_ids is not None else str(idx)
+        if r > blowup_tol + 1e-12:
+            exceed_samples.append(sid)
+        if not bool(g.get("top500_ok", td <= 1e-12)):
+            n_top500_fail += 1
+
+    per_sample_ratios: dict[str, float] | list[float]
+    if sample_ids is not None:
+        per_sample_ratios = {str(sid): r for sid, r in zip(sample_ids, ratios)}
+    else:
+        per_sample_ratios = list(ratios)
+
+    return {
+        "n_samples": len(guardrails),
+        "blowup_tol": float(blowup_tol),
+        "top500_delta_vs_cb": float(np.mean(t500_deltas)),
+        "full_mae_ratio": float(np.mean(ratios)),
+        "max_full_mae_ratio": float(np.max(ratios)),
+        "min_full_mae_ratio": float(np.min(ratios)),
+        "n_exceed_blowup_tol": len(exceed_samples),
+        "exceed_blowup_samples": exceed_samples,
+        "per_sample_full_mae_ratio": per_sample_ratios,
+        "n_top500_fail": n_top500_fail,
+        "all_pass": bool(
+            all(bool(g["all_guardrails_pass"]) for g in guardrails) and len(exceed_samples) == 0
+        ),
+    }
+
+
+def make_soluble_only_edge_context(
+    n_cells: int,
+    *,
+    dose: float | np.ndarray = 1.0,
+    checkpoint_blockade: float | np.ndarray | None = None,
+):
+    """Build a canonical `EdgeContext` for soluble-only cytokine/supernatant assays (e.g. GSE220729).
+
+    Explicitly keeps `cognate=1.0` alongside `contact=0.0, soluble=1.0` because `cognate`
+    scales BOTH juxtacrine and paracrine channels (`cognate=0.0` would zero out soluble signaling).
+    """
+    from simulator.pairwise_cytosig import EdgeContext
+
+    if isinstance(n_cells, bool) or not isinstance(n_cells, int) or n_cells < 1:
+        raise ValueError(f"n_cells must be an integer >= 1, got {n_cells!r}")
+    shape = (n_cells, n_cells)
+    dose_arr = (
+        np.full(shape, float(dose), dtype=np.float64)
+        if np.ndim(dose) == 0
+        else np.asarray(dose, dtype=np.float64)
+    )
+    cb_arr = None
+    if checkpoint_blockade is not None:
+        cb_arr = (
+            np.full(shape, float(checkpoint_blockade), dtype=np.float64)
+            if np.ndim(checkpoint_blockade) == 0
+            else np.asarray(checkpoint_blockade, dtype=np.float64)
+        )
+    ctx = EdgeContext(
+        contact=np.zeros(shape, dtype=np.float64),
+        soluble=np.ones(shape, dtype=np.float64),
+        cognate=np.ones(shape, dtype=np.float64),
+        dose=dose_arr,
+        checkpoint_blockade=cb_arr,
+    )
+    ctx.validate(n_cells)
+    return ctx
+
+
+def assert_soluble_only_edge_context(ctx: Any, n_cells: int) -> None:
+    """Fail-closed check that a soluble-only assay `EdgeContext` has contact=0, soluble=1, cognate=1."""
+    ctx.validate(n_cells)
+    if ctx.contact is None or not np.all(ctx.contact == 0.0):
+        raise ValueError("Soluble-only assay EdgeContext must have contact == 0.0 everywhere")
+    if ctx.soluble is not None and not np.all(ctx.soluble == 1.0):
+        raise ValueError("Soluble-only assay EdgeContext must have soluble == 1.0 everywhere")
+    if ctx.cognate is not None and not np.all(ctx.cognate == 1.0):
+        raise ValueError(
+            "Soluble-only assay EdgeContext must keep cognate == 1.0 "
+            "(setting cognate=0.0 zeroes soluble paracrine signaling)"
+        )
+
+
+def check_rollout_stability_all_horizons(
+    op: Any,
+    states: np.ndarray,
+    adjacency: np.ndarray,
+    *,
+    horizons: Mapping[str, Mapping[str, Any]] | Sequence[Mapping[str, Any]],
+    homeostatic_targets: np.ndarray | None = None,
+    edge_context: Any | None = None,
+    eps: float = 1e-4,
+    target_replenished: bool | None = None,
+    record_trajectory: bool = True,
+    step_stride: int = 1,
+    fail_closed: bool = True,
+) -> dict[str, Any]:
+    """Run `op.check_rollout_stability` at EVERY frozen horizon and fail closed if any is non-contractive.
+
+    Each horizon spec must provide `n_steps` and either `relaxation_rate` or `hours`
+    (with optional `tau_hours`, default 24.0). Optional per-horizon overrides: `dt`,
+    `edge_context`, `target_replenished`, `step_stride`.
+    """
+    if isinstance(horizons, Mapping):
+        items = list(horizons.items())
+    else:
+        items = [
+            (str(spec.get("name", f"horizon_{idx}")), spec)
+            for idx, spec in enumerate(horizons)
+        ]
+    if not items:
+        raise ValueError("horizons must be non-empty")
+
+    per_horizon: dict[str, dict[str, Any]] = {}
+    failed_horizons: list[str] = []
+    max_rho_all = -np.inf
+    max_real_all = -np.inf
+
+    for label, spec in items:
+        if "n_steps" not in spec:
+            raise ValueError(f"Horizon {label!r} missing required key 'n_steps'")
+        n_steps = int(spec["n_steps"])
+        dt = float(spec.get("dt", 1.0))
+        if "relaxation_rate" in spec:
+            rate = float(spec["relaxation_rate"])
+        elif "hours" in spec:
+            tau = float(spec.get("tau_hours", 24.0))
+            if tau <= 0.0:
+                raise ValueError(f"Horizon {label!r} tau_hours must be > 0, got {tau!r}")
+            rate = float(spec["hours"]) / tau
+        else:
+            raise ValueError(f"Horizon {label!r} must specify 'relaxation_rate' or 'hours'")
+
+        h_ctx = spec.get("edge_context", edge_context)
+        h_rep = spec.get("target_replenished", target_replenished)
+        h_stride = int(spec.get("step_stride", step_stride))
+
+        st = op.check_rollout_stability(
+            states,
+            adjacency,
+            n_steps=n_steps,
+            dt=dt,
+            homeostatic_targets=homeostatic_targets,
+            relaxation_rate=rate,
+            edge_context=h_ctx,
+            eps=eps,
+            target_replenished=h_rep,
+            record_trajectory=record_trajectory,
+            step_stride=h_stride,
+        )
+        h_rho = float(st["max_rho_off"])
+        h_real = float(st["max_real_eig_total"])
+        h_ok = bool(st["contractive"])
+        per_horizon[label] = {
+            "n_steps": n_steps,
+            "dt": dt,
+            "relaxation_rate": rate,
+            "max_rho_off": h_rho,
+            "max_real_eig_total": h_real,
+            "contractive": h_ok,
+            "step_indices": st.get("step_indices"),
+            "rho_off_trajectory": st.get("rho_off_trajectory"),
+        }
+        max_rho_all = max(max_rho_all, h_rho)
+        max_real_all = max(max_real_all, h_real)
+        if not h_ok:
+            failed_horizons.append(label)
+
+    summary = {
+        "horizons_checked": [label for label, _ in items],
+        "per_horizon": per_horizon,
+        "max_rho_off": float(max_rho_all),
+        "max_real_eig_total": float(max_real_all),
+        "all_contractive": len(failed_horizons) == 0,
+        "failed_horizons": failed_horizons,
+    }
+    if fail_closed and failed_horizons:
+        detail = ", ".join(
+            f"{h}(max_rho_off={per_horizon[h]['max_rho_off']:.4f})" for h in failed_horizons
+        )
+        raise RuntimeError(f"FAIL-CLOSED: Non-contractive rollout horizon(s): {detail}")
+    return summary
+
+
 def run_dev_audit(
     *,
     p16_human_npz: Path,
@@ -752,6 +965,8 @@ def run_dev_audit(
                 )
 
             grp_key = f"{pop}/{arm}"
+            g_summary = summarize_safety_guardrails(guardrails_p25a)
+            g_summary["max_abs_diff_vs_base"] = max_diff_vs_base
             study_res["groups"][grp_key] = {
                 "n_samples": len(g_rows),
                 "models": {
@@ -759,12 +974,7 @@ def run_dev_audit(
                     for m in m_names
                 },
                 "q4_two_vs_one": score_q4_feedback_lift(per_model_units["two_p25a"], per_model_units["one_p25a"]),
-                "guardrails_two_p25a": {
-                    "top500_delta_vs_cb": float(np.mean([g["top500_delta_vs_cb"] for g in guardrails_p25a])),
-                    "full_mae_ratio": float(np.mean([g["full_mae_ratio"] for g in guardrails_p25a])),
-                    "max_abs_diff_vs_base": max_diff_vs_base,
-                    "all_pass": bool(all(g["all_guardrails_pass"] for g in guardrails_p25a)),
-                },
+                "guardrails_two_p25a": g_summary,
             }
 
         # Q3b Delta-Delta-x contrasts where applicable (pass cb_hi/cb_lo so cb_only == 0.0 across distinct graphs)
@@ -899,11 +1109,7 @@ def run_dev_audit(
                     for m in m185
                 },
                 "q4_two_vs_one": score_q4_feedback_lift(cog_units["two_p25a"], cog_units["one_p25a"]),
-                "guardrails_two_p25a": {
-                    "top500_delta_vs_cb": float(np.mean([g["top500_delta_vs_cb"] for g in guard185])),
-                    "full_mae_ratio": float(np.mean([g["full_mae_ratio"] for g in guard185])),
-                    "all_pass": bool(all(g["all_guardrails_pass"] for g in guard185)),
-                },
+                "guardrails_two_p25a": summarize_safety_guardrails(guard185),
             }
         },
         "q3a_equal_context_patient_ranking": {

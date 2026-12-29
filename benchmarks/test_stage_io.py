@@ -15,11 +15,14 @@ from unittest import mock
 import numpy as np
 
 from benchmarks.stage_io import (
+    assert_expression_qc,
     atomic_savez_compressed,
     atomic_write_text,
     build_stage_a_provenance,
     fetch_with_retry,
     load_tx2gene,
+    normalize_gene_id,
+    parse_count_table_fail_closed,
     parse_delimited_sum_duplicates,
     sha256_file,
     validate_tx2gene_mapping,
@@ -363,6 +366,83 @@ class TestStageIO(unittest.TestCase):
                 with self.subTest(bad_val=bad_val):
                     with self.assertRaises(ValueError):
                         parse_delimited_sum_duplicates(bad_num, gene_col_name="Gene", selected_cols=["S1"])
+
+            # Negative values rejected by default (min_val >= 0 fail-closed)
+            neg_num = Path(td) / "neg.csv"
+            neg_num.write_text("Gene,S1\nIFNG,-1.0\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                parse_delimited_sum_duplicates(neg_num, gene_col_name="Gene", selected_cols=["S1"])
+
+    def test_normalize_gene_id_par_y_and_pipe_stripping(self) -> None:
+        ens = {"ENSG00000182378": "PLCXD1", "ENSG00000111537": "IFNG"}
+        tx = {"ENST00000381657": "PLCXD1", "ENST00000229135.4": "IFNG"}
+        self.assertEqual(normalize_gene_id("ENSG00000182378.14_PAR_Y", ens_to_sym=ens), "PLCXD1")
+        self.assertEqual(normalize_gene_id("ENST00000381657.2_PAR_Y|ENSG00000182378.14_PAR_Y", tx2gene=tx), "PLCXD1")
+        self.assertEqual(normalize_gene_id("IFNG_ENSG00000111537.1", ens_to_sym=ens), "IFNG")
+        self.assertEqual(normalize_gene_id("ENSG00000111537.1_IFNG", ens_to_sym=ens), "IFNG")
+        self.assertIsNone(normalize_gene_id("__no_feature", ens_to_sym=ens))
+        self.assertIsNone(normalize_gene_id("NA", ens_to_sym=ens))
+
+        # load_tx2gene also strips _PAR_Y suffixes
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "tx_pary.tsv"
+            p.write_text("ENST00000381657.2_PAR_Y\tPLCXD1\n", encoding="utf-8")
+            m = load_tx2gene(p)
+            self.assertEqual(m["ENST00000381657.2"], "PLCXD1")
+            self.assertEqual(m["ENST00000381657"], "PLCXD1")
+
+    def test_assert_expression_qc_and_parse_count_table_fail_closed(self) -> None:
+        qc = assert_expression_qc(
+            np.array([0.0, 5.0, 10.0]), mapped_counts=95.0, total_counts=100.0
+        )
+        self.assertTrue(qc["qc_pass"])
+        self.assertEqual(qc["n_nans"], 0)
+        self.assertAlmostEqual(qc["mapped_count_frac"], 0.95)
+
+        # Fail on NaN, negative, or mapped_count_frac < 0.90
+        with self.assertRaises(ValueError):
+            assert_expression_qc(np.array([0.0, float("nan")]))
+        with self.assertRaises(ValueError):
+            assert_expression_qc(np.array([0.0, -0.01]))
+        with self.assertRaises(ValueError):
+            assert_expression_qc(np.array([1.0, 2.0]), mapped_counts=89.0, total_counts=100.0)
+
+        ens = {"ENSG00000182378": "PLCXD1", "ENSG00000111537": "IFNG"}
+        with tempfile.TemporaryDirectory() as td:
+            good = Path(td) / "salmon.tsv.gz"
+            with gzip.open(good, "wt", encoding="utf-8") as fh:
+                fh.write("Name\tLength\tNumReads\n")
+                fh.write("ENSG00000182378.14_PAR_Y\t1000\t40.0\n")
+                fh.write("ENSG00000111537.1\t1200\t55.0\n")
+                fh.write("ENSG00000999999.1\t800\t5.0\n")
+            counts, tqc = parse_count_table_fail_closed(good, ens_to_sym=ens, min_mapped_fraction=0.90)
+            self.assertEqual(counts, {"PLCXD1": 40.0, "IFNG": 55.0})
+            self.assertAlmostEqual(tqc["mapped_count_frac"], 0.95)
+            self.assertEqual(tqc["id_col"], "Name")
+            self.assertEqual(tqc["val_col"], "NumReads")
+
+            # No silent column fallback when ID or value column header is unrecognized
+            bad_id = Path(td) / "bad_id.tsv"
+            bad_id.write_text("weird_col\tNumReads\nIFNG\t10\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                parse_count_table_fail_closed(bad_id)
+
+            bad_val = Path(td) / "bad_val.tsv"
+            bad_val.write_text("gene_id\tweird_val\nIFNG\t10\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                parse_count_table_fail_closed(bad_val)
+
+            # Low mapped fraction (< 0.90) fails closed
+            low_map = Path(td) / "low_map.tsv"
+            low_map.write_text("gene_id\tcounts\nENSG00000111537.1\t10\nENSG00000999999.1\t90\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                parse_count_table_fail_closed(low_map, ens_to_sym=ens, min_mapped_fraction=0.90)
+
+            # Negative count fails closed
+            neg_tab = Path(td) / "neg_tab.tsv"
+            neg_tab.write_text("gene_id\tcounts\nIFNG\t-2.0\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                parse_count_table_fail_closed(neg_tab)
 
 
 if __name__ == "__main__":
