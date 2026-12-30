@@ -316,6 +316,9 @@ def freeze(
                    spatial_bundle=spatial_bundle, spatial_cache=spatial_cache,
                    harness=Path(__file__),
                    operator=ROOT.parent / "simulator/pairwise_cytosig.py",
+                   operator_priors=ROOT.parent / "simulator/priors.py",
+                   operator_edge_context=ROOT.parent / "simulator/edge_context.py",
+                   operator_stability=ROOT.parent / "simulator/stability.py",
                    spatial_operator=(ROOT.parent / "simulator/spatial_backbone.py") if spatial_bundle else None,
                    metrics=ROOT / "diagnostics.py", runner=ROOT / "run_cytosig_replay.py")
     meta = dict(study=study, genes=genes, rows=rows, config=asdict(cfg), steps=steps, seed=SEED,

@@ -17,6 +17,7 @@ benchmarks/phase30_data/
 benchmarks/phase32_data/
 benchmarks/phase33_data/
 benchmarks/phase34_data/
+benchmarks/phase36_data/
 benchmarks/phase24_frozen/*.npz
 benchmarks/phase25_frozen/*.npz
 benchmarks/phase32_frozen/*.npz

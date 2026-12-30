@@ -10,6 +10,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import sparse as sp
 from scipy.spatial import cKDTree
 
 from simulator.pairwise_cytosig import EdgeContext, PairwiseCytoSigOperator
@@ -20,16 +21,19 @@ def build_spatial_adjacency(
     radius: float,
     sigma: float | None = None,
     row_normalize: bool = True,
-) -> np.ndarray:
+    sparse: bool = False,
+) -> np.ndarray | sp.csr_matrix:
     """Build an (N, N) paracrine coupling matrix from 2D/3D cell coordinates.
 
     Cells within `radius` (excluding self) interact with Gaussian weight
     exp(-d^2 / (2 * sigma^2)). When `row_normalize` is True, each cell's incoming
     weights sum to at most 1 (preserving calibrated cytokine load across densities).
+    When `sparse` is True, returns a `scipy.sparse.csr_matrix` built directly from
+    `cKDTree.query_pairs` without allocating any dense (N, N) matrix.
     """
     pts = np.asarray(coords, dtype=np.float64)
-    if pts.ndim != 2:
-        raise ValueError(f"Expected 2D coordinate array (N, D), got shape {pts.shape}")
+    if pts.ndim != 2 or pts.shape[1] < 1:
+        raise ValueError(f"Expected 2D coordinate array (N, D) with D >= 1, got shape {pts.shape}")
     if not np.all(np.isfinite(pts)):
         raise ValueError("coords contains non-finite values")
     n = pts.shape[0]
@@ -39,25 +43,33 @@ def build_spatial_adjacency(
     if not np.isfinite(sig) or sig <= 0:
         raise ValueError(f"sigma must be finite and positive, got {sig}")
     if n == 0:
-        return np.zeros((0, 0), dtype=np.float64)
+        return sp.csr_matrix((0, 0), dtype=np.float64) if sparse else np.zeros((0, 0), dtype=np.float64)
 
-    if n > 512:
-        # Spatial tree avoids O(N^2 * D) broadcast allocation for large tissue graphs
+    if sparse or n > 512:
+        # Spatial tree builds CSR directly without ever allocating a dense (N, N) matrix
         tree = cKDTree(pts)
         pairs = tree.query_pairs(r=float(radius), output_type="ndarray")
-        weights = np.zeros((n, n), dtype=np.float64)
         if pairs.size > 0:
             i_idx = pairs[:, 0]
             j_idx = pairs[:, 1]
             d_ij = np.linalg.norm(pts[i_idx] - pts[j_idx], axis=-1)
             w_ij = np.exp(-0.5 * (d_ij / sig) ** 2)
-            weights[i_idx, j_idx] = w_ij
-            weights[j_idx, i_idx] = w_ij
-    else:
-        diff = pts[:, None, :] - pts[None, :, :]
-        dist = np.linalg.norm(diff, axis=-1)
-        mask = (~np.eye(n, dtype=bool)) & (dist <= radius)
-        weights = np.where(mask, np.exp(-0.5 * (dist / sig) ** 2), 0.0)
+            rows = np.concatenate([i_idx, j_idx])
+            cols = np.concatenate([j_idx, i_idx])
+            vals = np.concatenate([w_ij, w_ij])
+            mat = sp.coo_matrix((vals, (rows, cols)), shape=(n, n), dtype=np.float64).tocsr()
+        else:
+            mat = sp.csr_matrix((n, n), dtype=np.float64)
+        if row_normalize and mat.nnz > 0:
+            row_sums = np.asarray(mat.sum(axis=1), dtype=np.float64).reshape(-1)
+            inv_sums = np.divide(1.0, row_sums, out=np.zeros_like(row_sums), where=row_sums > 0.0)
+            mat = sp.diags(inv_sums, format="csr") @ mat
+        return mat if sparse else mat.toarray()
+
+    diff = pts[:, None, :] - pts[None, :, :]
+    dist = np.linalg.norm(diff, axis=-1)
+    mask = (~np.eye(n, dtype=bool)) & (dist <= radius)
+    weights = np.where(mask, np.exp(-0.5 * (dist / sig) ** 2), 0.0)
     if row_normalize:
         row_sums = weights.sum(axis=1, keepdims=True)
         weights = np.divide(weights, row_sums, out=np.zeros_like(weights), where=row_sums > 0.0)
@@ -100,9 +112,9 @@ def make_ring_layout(layout: str, rings: int = 6) -> tuple[np.ndarray, np.ndarra
 
 @dataclass
 class SpatialSimulationResult:
-    trajectory: np.ndarray  # float64[steps + 1, N, G]
-    adjacency: np.ndarray   # float64[N, N]
-    labels: np.ndarray      # int32[N]
+    trajectory: np.ndarray              # float64[steps + 1, N, G]
+    adjacency: np.ndarray | sp.csr_matrix  # float64[N, N] dense or sparse CSR
+    labels: np.ndarray                  # int32[N]
 
 
 def simulate_tissue(
@@ -116,6 +128,7 @@ def simulate_tissue(
     relaxation_rate: float = 1.0,
     homeostatic_targets: np.ndarray | None = None,
     edge_context: EdgeContext | None = None,
+    sparse: bool = True,
 ) -> SpatialSimulationResult:
     """Roll out an N-cell spatial tissue for `steps` coupled iterations."""
     states = np.asarray(initial_states, dtype=np.float64)
@@ -127,7 +140,7 @@ def simulate_tissue(
         raise ValueError(
             f"Cell count mismatch: states={states.shape[0]}, coords={pts.shape[0]}, labels={lbls.shape[0]}"
         )
-    adj = build_spatial_adjacency(pts, radius=radius)
+    adj = build_spatial_adjacency(pts, radius=radius, sparse=sparse)
     targets = states if homeostatic_targets is None else np.asarray(homeostatic_targets, dtype=np.float64)
     traj = operator.rollout(
         states,
